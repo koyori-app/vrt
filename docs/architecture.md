@@ -34,7 +34,7 @@ backend を直接叩く（PAT はブラウザの資格情報ではないので C
 apps/backend      Rust ワークスペース（下記のクレート群 + migration）
 apps/frontend     TanStack Start + React 19 + Tailwind
 e2e               Playwright（独立した pnpm ルート）
-docs              この文書と docs/github-app.md
+docs              設計・仕様ドキュメント一式（一覧は README.md 参照）
 docker-compose.yml  db / redis / migration / backend / runner / frontend
 ```
 
@@ -267,6 +267,21 @@ HTTP リクエストはそこで完了する。worker が取得した時点で `
 
 キューは Postgres（apalis-postgres）。Redis を落としてもジョブは消えない。
 
+### content hash による比較省略の安全境界
+
+同じ名前の current と baseline で `sha256:<64 hex>` が完全一致した場合、PNG の
+decode と pixel diff を省略できる。ただし hash が証明するのは、その hash を計算した
+時点で受け取った**バイト列の一致だけ**であり、保存実体の存在・不変性・PNG としての
+健全性を単独では証明しない。
+
+そのため baseline 昇格時に保存実体を再読し、SHA-256 の再照合と full decode に成功した
+hash だけを `verified_content_hash` marker として記録する。marker が無い旧 baseline、
+形式不正、`content_hash` と marker の不一致は従来どおり full decode + pixel diff へ倒す。
+marker は昇格時点の健全性しか証明しないため、fast path の直前にも baseline と current の
+両実体を再読して hash を照合する。欠損・後発破損・DB hash との不一致は比較失敗となり、
+`passed` にはしない。upload 時は寸法検査だけに留め、全 upload へ full decode の費用を
+二重に課さない。
+
 ## レンダリングジョブ（storybook モード）
 
 `mode = storybook` のビルドは、CI が撮った PNG ではなく **ビルド済み Storybook
@@ -305,6 +320,9 @@ HTTP リクエストはそこで完了する。worker が取得した時点で `
 どのストーリーで落ちたかが入る（Chromium が無い / 起動できない場合も同じ経路で
 `failed` になり、ワーカーは死なない）。ブラウザは 1 ジョブ = 1 インスタンス、
 ワーカーの同時実行数は 1、ブラウザ内の story page 同時実行数は 2 に固定してある。
+撮影の決定化（キャレット・アニメーション静止、Web Font 待ち、fail-closed 検証）と
+`prefers-reduced-motion` エミュレーションの詳細仕様は
+[storybook-rendering.md](storybook-rendering.md) を参照。
 
 ### 独立ワーカー
 
@@ -352,10 +370,15 @@ Compose は `stop_grace_period: 1h` を設定しているため、Dokploy 側で
 - `local` … `LOCAL_UPLOAD_DIR` 配下に置き、backend 自身が配信する
 - `s3` … S3互換へ保存し、private objectをbackend経由でプロキシ配信する
 
-production Composeでlocalからs3へ切り替えると、`vrt-storage-migrate` one-shotが
-`LOCAL_UPLOAD_DIR`を再帰走査し、相対パスをそのままS3 keyとしてコピーする。同じkey・sizeは
-skipし、upload後のsizeも再取得して検証する。元ファイルは削除せず、移行が失敗した場合は
-backend/runnerの起動を止めるため、設定を直した再デプロイで安全に再開できる。
+production Compose で `STORAGE_BACKEND` を `local` から `s3` へ変更すると、one-shot の
+`storage-migration` サービス（`vrt-storage-migrate`）が `LOCAL_UPLOAD_DIR`（`uploads`
+Volume）を再帰走査し、相対パスをそのまま S3 key として自動移行する。全ファイルの
+upload とサイズ検証に成功すると、S3 へ `.vrt/migrations/local-to-s3-v1.complete` を保存
+する。以後のデプロイではこのマーカー確認だけで終了し、全件走査は繰り返さない。失敗途中
+ではマーカーを作らず、同じキー・サイズのオブジェクトを skip して次回に再開する。元ファイ
+ルは削除しない。backend と runner は初回移行が完了するまで起動しないため、設定を直した
+再デプロイで安全に再開できる。並列数は `STORAGE_MIGRATION_CONCURRENCY`（既定 4）で調整
+できる。移行を意図的にやり直す場合だけ、バケットから上記マーカーを削除して再デプロイする。
 
 スクリーンショットのアップロードは 1 枚 25MB まで。frontend の `/api` プロキシも
 同じ上限を持つ（超過は転送せず 413）。
@@ -365,3 +388,26 @@ Storybook バンドル（`POST /v1/ci/builds/{id}/storybook`）だけは桁が�
 20,000 エントリで打ち切り）。CI が直接 backend を叩く経路なので、frontend の
 プロキシは通らない。バンドルは
 `tenants/{tenant}/projects/{project}/builds/{build}/storybook.zip` に置かれる。
+
+## 表示言語（i18n）
+
+画面の文言は `apps/frontend/src/lib/i18n/resources/` の辞書にある。
+`en.ts` が原典で、`ja.ts` は `Resources`（`typeof en`）を満たすことを型で
+要求されるため、キーの取りこぼしはコンパイルエラーになる。文言を足すときは
+`en.ts` → `ja.ts` の順に足す。
+
+表示言語の決まり方は次の優先順位。
+
+1. ユーザー設定（`users.language`。`GET /v1/users/me` の `language`）
+2. リクエスト / ブラウザの言語（SSR は `Accept-Language`、遷移後は初回 SSR の結論）
+3. `en`
+
+ユーザー設定は `/settings/language` から変更でき、`PATCH /v1/users/me` に
+`{"language": "ja" | "en" | null}` を送る。`null` は未設定へ戻す指定で、
+画面はブラウザの言語に従うようになる。フィールドを省略した PATCH は据え置き。
+DB に置いているので端末を変えても追随する。
+
+SSR は描画前に言語を決めてから HTML を返すので、英語で一瞬描いてから
+切り替わることはない。i18next のインスタンスはリクエストごとに作る
+（`createI18n`）——プロセスで 1 個を共有して `changeLanguage` を呼ぶ形は、
+並行リクエストの言語を書き換えてしまう。
