@@ -14,10 +14,17 @@ export const ja: Resources = {
     close: "閉じる",
   },
   nav: {
+    workspace: "ワークスペースのナビゲーション",
+    openNavigation: "ナビゲーションを開く",
+    tenantOverview: "テナントの概要",
+    projects: "プロジェクト",
+    accountMenu: "{{name}} のアカウントメニュー",
+    projectsUnavailable: "プロジェクトを読み込めませんでした",
+    tenantsUnavailable: "テナントを読み込めませんでした",
     selectTenant: "テナントを選択",
     tenants: "テナント",
     noTenants: "テナントがありません",
-    newTenant: "テナントを作成",
+    newTenant: "テナントを追加",
     apiTokens: "API トークン",
     language: "言語",
     signOut: "ログアウト",
@@ -65,6 +72,9 @@ export const ja: Resources = {
     noBuilds: "ビルドがありません",
   },
   builds: {
+    pagination: "ビルド一覧のページ送り",
+    page: "{{page}} ページ目",
+    ellipsis: "省略されたページ",
     columns: {
       graph: "ブランチグラフ",
       build: "ビルド",
@@ -181,6 +191,7 @@ export const ja: Resources = {
   project: {
     missing: "「{{slug}}」というプロジェクトはありません。",
     defaultBranchIs: "既定ブランチ {{branch}}",
+    tabsLabel: "プロジェクトのタブ",
     tabs: { builds: "ビルド", settings: "設定", ci: "CI からの使い方" },
     newTitle: "プロジェクトを作成",
     newDescription:
@@ -301,6 +312,7 @@ export const ja: Resources = {
     empty: "この絞り込みに該当するものはありません。",
   },
   comparison: {
+    tabsLabel: "比較モード",
     baseline: "ベースライン",
     current: "今回",
     diff: "差分",

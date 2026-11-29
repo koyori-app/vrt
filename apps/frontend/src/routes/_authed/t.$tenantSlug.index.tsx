@@ -1,5 +1,5 @@
-import { Button as SharedButton } from "@koyori-app/ui-react";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { Button } from "@koyori-app/ui-react";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, SettingsIcon } from "lucide-react";
 import { useState, type FormEvent } from "react";
@@ -7,7 +7,6 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { BuildStatusBadge } from "@/components/status-badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
@@ -21,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { $api, errorMessage, type Project } from "@/lib/api";
 import { roleAtLeast, useBuilds, useMyRole, useProjects, useResolvedTenant } from "@/lib/queries";
+import { useClientLinkClick } from "@/lib/use-client-link-click";
 import { formatDate, slugify } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authed/t/$tenantSlug/")({
@@ -29,6 +29,8 @@ export const Route = createFileRoute("/_authed/t/$tenantSlug/")({
 
 function TenantDashboard() {
   const { t } = useTranslation();
+  const router = useRouter();
+  const onLinkClick = useClientLinkClick();
   const { tenantSlug } = Route.useParams();
   const { me } = Route.useRouteContext();
   const { tenant, isLoading: tenantsLoading } = useResolvedTenant(tenantSlug);
@@ -55,15 +57,18 @@ function TenantDashboard() {
             {t("tenant.projectCount", { count: projects.data?.length ?? 0 })}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" asChild>
-            <Link to="/t/$tenantSlug/settings" params={{ tenantSlug }}>
-              <SettingsIcon className="size-3.5" />
-              {t("tenant.settings")}
-            </Link>
-          </Button>
+        <div className="flex items-center gap-2" onClick={onLinkClick}>
+          <Button
+            variant="secondary"
+            href={
+              router.buildLocation({ to: "/t/$tenantSlug/settings", params: { tenantSlug } })
+                .publicHref
+            }
+            label={t("tenant.settings")}
+            icon={<SettingsIcon className="size-3.5" />}
+          />
           {canCreate ? (
-            <SharedButton
+            <Button
               onClick={() => setNewProjectOpen(true)}
               label={t("tenant.newProject")}
               icon={<PlusIcon className="size-3.5" />}
@@ -224,12 +229,12 @@ function CreateProjectDialog({
             </div>
           </div>
           <DialogFooter>
-            <SharedButton
+            <Button
               variant="ghost"
               onClick={() => onOpenChange(false)}
               label={t("common.cancel")}
             />
-            <SharedButton
+            <Button
               type="submit"
               disabled={createProject.isPending || !name || !effectiveSlug}
               label={createProject.isPending ? t("project.creating") : t("project.create")}

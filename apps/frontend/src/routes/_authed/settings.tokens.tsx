@@ -1,4 +1,4 @@
-import { Button } from "@koyori-app/ui-react";
+import { Button, Checkbox } from "@koyori-app/ui-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { CopyIcon, PlusIcon } from "lucide-react";
@@ -8,7 +8,6 @@ import { toast } from "sonner";
 
 import { ToneBadge } from "@/components/status-badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -281,9 +280,10 @@ function CreateTokenDialog({
               <fieldset className="space-y-3">
                 <legend className="text-sm font-medium">{t("tokens.columns.scopes")}</legend>
                 {ALL_SCOPES.map((scope) => (
-                  <label key={scope.value} className="flex items-start gap-3 text-sm">
+                  <div key={scope.value} className="space-y-1">
                     <Checkbox
-                      className="mt-0.5"
+                      label={scope.value}
+                      ariaDescribedBy={`token-scope-${scope.value}-hint`}
                       checked={scopes.includes(scope.value)}
                       onCheckedChange={(checked) =>
                         setScopes((current) =>
@@ -293,13 +293,13 @@ function CreateTokenDialog({
                         )
                       }
                     />
-                    <span>
-                      <span className="font-mono text-xs">{scope.value}</span>
-                      <span className="block text-xs text-muted-foreground">
-                        {t(scope.descriptionKey)}
-                      </span>
-                    </span>
-                  </label>
+                    <p
+                      id={`token-scope-${scope.value}-hint`}
+                      className="text-xs text-muted-foreground"
+                    >
+                      {t(scope.descriptionKey)}
+                    </p>
+                  </div>
                 ))}
               </fieldset>
             </div>

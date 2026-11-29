@@ -1,8 +1,8 @@
-import { Button } from "@koyori-app/ui-react";
+import { Button, Checkbox, Input, Pagination, TabPanel, Tabs } from "@koyori-app/ui-react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRightIcon, CopyIcon, ExternalLinkIcon, SearchIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useId, useRef, useState, type FormEvent } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -10,8 +10,6 @@ import { buildGraph, BuildGraph } from "@/components/build-graph";
 import { CommitLink } from "@/components/commit-link";
 import { BuildStatusBadge } from "@/components/status-badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -28,7 +26,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { $api, errorMessage, type Project } from "@/lib/api";
 import { rememberSetupReturnPath } from "@/lib/github-setup";
 import {
@@ -75,6 +72,8 @@ function ProjectPage() {
     github_installation_id: setupInstallationId,
     github_setup_state: setupState,
   } = Route.useSearch();
+  const tabId = useId();
+  const [selectedTab, setSelectedTab] = useState<string>(tab ?? "builds");
   const { me } = Route.useRouteContext();
   const { tenant } = useResolvedTenant(tenantSlug);
   const { project, isLoading } = useResolvedProject(tenant?.id, projectSlug);
@@ -98,40 +97,54 @@ function ProjectPage() {
         </p>
       </div>
 
-      <Tabs defaultValue={tab ?? "builds"} className="space-y-4">
-        <TabsList>
-          <TabsTrigger value="builds">{t("project.tabs.builds")}</TabsTrigger>
-          <TabsTrigger value="settings">{t("project.tabs.settings")}</TabsTrigger>
-          <TabsTrigger value="ci">{t("project.tabs.ci")}</TabsTrigger>
-        </TabsList>
+      <div className="space-y-4">
+        <Tabs
+          id={tabId}
+          label={t("project.tabsLabel")}
+          items={[
+            { value: "builds", label: t("project.tabs.builds") },
+            { value: "settings", label: t("project.tabs.settings") },
+            { value: "ci", label: t("project.tabs.ci") },
+          ]}
+          value={selectedTab}
+          onValueChange={setSelectedTab}
+        >
+          <TabPanel value="builds">
+            {selectedTab === "builds" ? (
+              <BuildsTable
+                projectId={project.id}
+                githubRepo={project.github_repo}
+                defaultBranch={project.default_branch}
+                tenantSlug={tenantSlug}
+                projectSlug={project.slug}
+              />
+            ) : null}
+          </TabPanel>
 
-        <TabsContent value="builds">
-          <BuildsTable
-            projectId={project.id}
-            githubRepo={project.github_repo}
-            defaultBranch={project.default_branch}
-            tenantSlug={tenantSlug}
-            projectSlug={project.slug}
-          />
-        </TabsContent>
+          <TabPanel value="settings">
+            {selectedTab === "settings" ? (
+              <div className="space-y-4">
+                <ProjectSettings project={project} canEdit={roleAtLeast(role, "admin")} />
+                <GithubLink
+                  project={project}
+                  tenantId={tenant.id}
+                  tenantSlug={tenantSlug}
+                  projectSlug={project.slug}
+                  setupInstallationId={setupInstallationId}
+                  setupState={setupState}
+                  canEdit={roleAtLeast(role, "admin")}
+                />
+              </div>
+            ) : null}
+          </TabPanel>
 
-        <TabsContent value="settings" className="space-y-4">
-          <ProjectSettings project={project} canEdit={roleAtLeast(role, "admin")} />
-          <GithubLink
-            project={project}
-            tenantId={tenant.id}
-            tenantSlug={tenantSlug}
-            projectSlug={project.slug}
-            setupInstallationId={setupInstallationId}
-            setupState={setupState}
-            canEdit={roleAtLeast(role, "admin")}
-          />
-        </TabsContent>
-
-        <TabsContent value="ci">
-          <CiUsage tenantSlug={tenantSlug} projectSlug={project.slug} />
-        </TabsContent>
-      </Tabs>
+          <TabPanel value="ci">
+            {selectedTab === "ci" ? (
+              <CiUsage tenantSlug={tenantSlug} projectSlug={project.slug} />
+            ) : null}
+          </TabPanel>
+        </Tabs>
+      </div>
     </div>
   );
 }
@@ -262,28 +275,20 @@ function BuildsTable({
           </TableBody>
         </Table>
         {total > BUILD_LIMIT ? (
-          <div className="mt-4 flex items-center justify-between gap-3">
-            <p className="text-xs text-muted-foreground">
-              {t("builds.range", {
-                from: offset + 1,
-                to: Math.min(offset + BUILD_LIMIT, total),
-                total,
-              })}
-            </p>
-            <div className="flex gap-2">
-              <Button
-                variant="secondary"
-                disabled={offset === 0 || builds.isFetching}
-                onClick={() => setOffset(Math.max(0, offset - BUILD_LIMIT))}
-                label={t("builds.newer")}
-              />
-              <Button
-                variant="secondary"
-                disabled={offset + BUILD_LIMIT >= total || builds.isFetching}
-                onClick={() => setOffset(offset + BUILD_LIMIT)}
-                label={t("builds.older")}
-              />
-            </div>
+          <div className="mt-4">
+            <Pagination
+              page={Math.floor(offset / BUILD_LIMIT) + 1}
+              pageSize={BUILD_LIMIT}
+              total={total}
+              loading={builds.isFetching}
+              onPageChange={(page) => setOffset((page - 1) * BUILD_LIMIT)}
+              label={t("builds.pagination")}
+              previousLabel={t("builds.newer")}
+              nextLabel={t("builds.older")}
+              pageLabel={(page) => t("builds.page", { page })}
+              ellipsisLabel={t("builds.ellipsis")}
+              formatRange={({ from, to, total }) => t("builds.range", { from, to, total })}
+            />
           </div>
         ) : null}
       </CardContent>
@@ -355,12 +360,7 @@ function ProjectSettings({ project, canEdit }: { project: Project; canEdit: bool
         <form onSubmit={onSubmit} className="grid max-w-xl gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="p-name">{t("project.name")}</Label>
-            <Input
-              id="p-name"
-              value={name}
-              disabled={!canEdit}
-              onChange={(event) => setName(event.target.value)}
-            />
+            <Input id="p-name" value={name} disabled={!canEdit} onValueChange={setName} />
           </div>
           <div className="space-y-2">
             <Label htmlFor="p-branch">{t("project.defaultBranch")}</Label>
@@ -368,7 +368,7 @@ function ProjectSettings({ project, canEdit }: { project: Project; canEdit: bool
               id="p-branch"
               value={defaultBranch}
               disabled={!canEdit}
-              onChange={(event) => setDefaultBranch(event.target.value)}
+              onValueChange={setDefaultBranch}
             />
           </div>
           <div className="space-y-2">
@@ -376,12 +376,12 @@ function ProjectSettings({ project, canEdit }: { project: Project; canEdit: bool
             <Input
               id="p-threshold"
               type="number"
-              step="0.01"
-              min="0"
-              max="1"
+              step={0.01}
+              min={0}
+              max={1}
               value={threshold}
               disabled={!canEdit}
-              onChange={(event) => setThreshold(event.target.value)}
+              onValueChange={setThreshold}
             />
           </div>
           <div className="space-y-2">
@@ -389,12 +389,12 @@ function ProjectSettings({ project, canEdit }: { project: Project; canEdit: bool
             <Input
               id="p-ratio"
               type="number"
-              step="0.0001"
-              min="0"
-              max="1"
+              step={0.0001}
+              min={0}
+              max={1}
               value={ratioFail}
               disabled={!canEdit}
-              onChange={(event) => setRatioFail(event.target.value)}
+              onValueChange={setRatioFail}
             />
           </div>
           <div className="space-y-2">
@@ -402,12 +402,12 @@ function ProjectSettings({ project, canEdit }: { project: Project; canEdit: bool
             <Input
               id="p-viewport-w"
               type="number"
-              step="1"
-              min="64"
-              max="10000"
+              step={1}
+              min={64}
+              max={10000}
               value={viewportWidth}
               disabled={!canEdit}
-              onChange={(event) => setViewportWidth(event.target.value)}
+              onValueChange={setViewportWidth}
             />
           </div>
           <div className="space-y-2">
@@ -415,12 +415,12 @@ function ProjectSettings({ project, canEdit }: { project: Project; canEdit: bool
             <Input
               id="p-viewport-h"
               type="number"
-              step="1"
-              min="64"
-              max="10000"
+              step={1}
+              min={64}
+              max={10000}
               value={viewportHeight}
               disabled={!canEdit}
-              onChange={(event) => setViewportHeight(event.target.value)}
+              onValueChange={setViewportHeight}
             />
           </div>
           <div className="space-y-2 sm:col-span-2">
@@ -428,32 +428,28 @@ function ProjectSettings({ project, canEdit }: { project: Project; canEdit: bool
             <Input
               id="p-retention"
               type="number"
-              step="1"
-              min="1"
+              step={1}
+              min={1}
               placeholder={t("projectSettings.retentionPlaceholder")}
               value={retention}
               disabled={!canEdit}
-              onChange={(event) => setRetention(event.target.value)}
+              onValueChange={setRetention}
             />
             <p className="text-xs text-muted-foreground">{t("projectSettings.retentionHint")}</p>
           </div>
           <div className="space-y-2 sm:col-span-2">
             {/* The cost has to be readable before the box is ticked: enabling this
                 replaces the baseline once. Same warning as the README section. */}
-            <label className="flex items-start gap-3 text-sm">
-              <Checkbox
-                className="mt-0.5"
-                checked={reducedMotion}
-                disabled={!canEdit}
-                onCheckedChange={(checked) => setReducedMotion(checked === true)}
-              />
-              <span>
-                <span className="font-medium">{t("projectSettings.reducedMotion")}</span>
-                <span className="block text-xs text-muted-foreground">
-                  {t("projectSettings.reducedMotionHint")}
-                </span>
-              </span>
-            </label>
+            <Checkbox
+              checked={reducedMotion}
+              disabled={!canEdit}
+              onCheckedChange={setReducedMotion}
+              label={t("projectSettings.reducedMotion")}
+              ariaDescribedBy="project-reduced-motion-hint"
+            />
+            <p id="project-reduced-motion-hint" className="text-xs text-muted-foreground">
+              {t("projectSettings.reducedMotionHint")}
+            </p>
           </div>
           <div className="sm:col-span-2">
             <Button
@@ -659,17 +655,14 @@ function GithubLink({
           {installationId ? (
             <div className="space-y-2">
               <Label htmlFor="gh-repo-search">{t("github.repository")}</Label>
-              <div className="relative">
-                <SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  id="gh-repo-search"
-                  value={repoSearch}
-                  disabled={!canEdit || repositories.isLoading}
-                  className="pl-9"
-                  placeholder={t("github.searchRepositories")}
-                  onChange={(event) => setRepoSearch(event.target.value)}
-                />
-              </div>
+              <Input
+                id="gh-repo-search"
+                value={repoSearch}
+                disabled={!canEdit || repositories.isLoading}
+                prefix={<SearchIcon aria-hidden="true" className="size-4" />}
+                placeholder={t("github.searchRepositories")}
+                onValueChange={setRepoSearch}
+              />
               <Select value={repo || undefined} disabled={!canEdit} onValueChange={setRepo}>
                 <SelectTrigger className="w-full">
                   <SelectValue
