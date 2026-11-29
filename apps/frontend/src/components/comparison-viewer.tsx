@@ -168,8 +168,8 @@ export function ComparisonViewer({
   const diffSrc = comparison.has_diff_image ? contentUrl.comparisonDiff(comparison.id) : null;
 
   return (
-    <div className="flex min-h-0 flex-col">
-      <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border p-4">
         <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{comparison.name}</h2>
         <ComparisonStatusBadge status={comparison.status} />
         <ReviewStatusBadge status={comparison.review_status} />
@@ -197,7 +197,7 @@ export function ComparisonViewer({
       </div>
 
       {comparison.error_message ? (
-        <p className="border-b border-border bg-destructive/10 px-4 py-2 text-xs text-destructive">
+        <p className="shrink-0 border-b border-border bg-destructive/10 px-4 py-2 text-xs text-destructive">
           {comparison.error_message}
         </p>
       ) : null}

@@ -399,8 +399,13 @@ function BuildReview({
 
       <BuildLogPanel buildId={buildId} status={build.status} />
 
-      <div className="grid min-h-[70vh] grid-cols-1 gap-0 overflow-hidden rounded-xl border border-border lg:grid-cols-[280px_1fr]">
-        <aside className="min-h-0 border-b border-border lg:border-b-0 lg:border-r">
+      {/* Cap the review area at the viewport so hundreds of comparisons scroll
+          inside the list instead of stretching the page and pushing the
+          selected screenshot out of view. Wide screens keep both panes in one
+          viewport-high row; narrow screens cap the list and let the viewer
+          follow it. */}
+      <div className="grid min-h-[70vh] grid-cols-1 gap-0 overflow-hidden rounded-xl border border-border lg:h-[calc(100dvh-3rem)] lg:min-h-[32rem] lg:grid-cols-[280px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
+        <aside className="flex max-h-[45dvh] min-h-0 flex-col border-b border-border lg:max-h-none lg:border-b-0 lg:border-r">
           <ComparisonList
             comparisons={comparisons}
             selectedId={selectedId}
@@ -408,7 +413,7 @@ function BuildReview({
             filter={filter}
             onFilterChange={setFilter}
           />
-          <p className="border-t border-border px-3 py-2 text-[11px] text-muted-foreground">
+          <p className="shrink-0 border-t border-border px-3 py-2 text-[11px] text-muted-foreground">
             <kbd className="rounded border border-border px-1">j</kbd>/
             <kbd className="rounded border border-border px-1">k</kbd> {t("build.shortcutMove")} ·{" "}
             <kbd className="rounded border border-border px-1">a</kbd> {t("build.shortcutApprove")}{" "}
@@ -416,7 +421,7 @@ function BuildReview({
           </p>
         </aside>
 
-        <section className="min-h-0">
+        <section className="flex min-h-0 flex-col">
           {selected ? (
             <ComparisonViewer
               comparison={selected}
@@ -424,7 +429,7 @@ function BuildReview({
               onReview={(action) => review(selected, action)}
             />
           ) : (
-            <p className="grid h-full place-items-center p-8 text-sm text-muted-foreground">
+            <p className="grid flex-1 place-items-center p-8 text-sm text-muted-foreground">
               {comparisonsQuery.isLoading ? t("build.loadingComparisons") : t("build.noSelection")}
             </p>
           )}

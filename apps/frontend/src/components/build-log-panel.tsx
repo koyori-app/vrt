@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { client, type BuildLogEntry, type BuildStatus } from "@/lib/api";
+import { ChevronRightIcon } from "lucide-react";
+
 import { cn } from "@/lib/utils";
 
 /** Poll interval while the build is still running. */
@@ -34,6 +36,9 @@ function levelClass(level: string): string {
  * (openapi-react-query would replace the page, so the raw client is used here to
  * accumulate instead). The view auto-scrolls to the tail unless the user scrolls
  * up; returning to the bottom re-enables following.
+ *
+ * The panel starts collapsed for a finished build so the review area below
+ * stays near the top of the page; it opens on its own while a build runs.
  */
 export function BuildLogPanel({ buildId, status }: { buildId: string; status: BuildStatus }) {
   const { t } = useTranslation();
@@ -44,6 +49,14 @@ export function BuildLogPanel({ buildId, status }: { buildId: string; status: Bu
   const cursorRef = useRef(0);
   const followingRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const running = isRunning(status);
+  const [open, setOpen] = useState(running);
+
+  // Follow a build that (re)starts, e.g. after retry or recompare. Finishing
+  // does not collapse the panel under the reader.
+  useEffect(() => {
+    if (running) setOpen(true);
+  }, [running]);
 
   const fetchNewLines = useCallback(async () => {
     const { data, error: fetchError } = await client.GET("/v1/builds/{build_id}/logs", {
@@ -88,12 +101,13 @@ export function BuildLogPanel({ buildId, status }: { buildId: string; status: Bu
     };
   }, [status, fetchNewLines]);
 
-  // Stick to the tail after new lines arrive, unless the user scrolled up.
+  // Stick to the tail after new lines arrive or the panel opens, unless the
+  // user scrolled up.
   useEffect(() => {
-    if (!followingRef.current) return;
+    if (!open || !followingRef.current) return;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [entries]);
+  }, [entries, open]);
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -103,13 +117,20 @@ export function BuildLogPanel({ buildId, status }: { buildId: string; status: Bu
   }, []);
 
   return (
-    <section className="space-y-2">
-      <div className="flex items-center gap-2">
-        <h2 className="text-sm font-semibold tracking-tight">{t("buildLog.title")}</h2>
-        {isRunning(status) ? (
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="group space-y-2"
+    >
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-2 rounded-md text-sm [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
+        <h2 className="font-semibold tracking-tight">{t("buildLog.title")}</h2>
+        {running ? (
           <span className="text-xs text-muted-foreground">{t("buildLog.live")}</span>
+        ) : entries.length > 0 ? (
+          <span className="text-xs text-muted-foreground">{entries.length}</span>
         ) : null}
-      </div>
+      </summary>
       <div
         ref={scrollRef}
         onScroll={onScroll}
@@ -117,7 +138,7 @@ export function BuildLogPanel({ buildId, status }: { buildId: string; status: Bu
       >
         {entries.length === 0 ? (
           <p className="text-zinc-500">
-            {error ?? (isRunning(status) ? t("buildLog.waiting") : t("buildLog.empty"))}
+            {error ?? (running ? t("buildLog.waiting") : t("buildLog.empty"))}
           </p>
         ) : (
           entries.map((entry) => (
@@ -129,6 +150,6 @@ export function BuildLogPanel({ buildId, status }: { buildId: string; status: Bu
         )}
         {error && entries.length > 0 ? <p className="mt-1 text-red-400">{error}</p> : null}
       </div>
-    </section>
+    </details>
   );
 }

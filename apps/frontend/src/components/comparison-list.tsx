@@ -1,5 +1,5 @@
 import { CheckIcon, XIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/utils";
@@ -55,10 +55,28 @@ export function ComparisonList({
   }, [comparisons]);
 
   const visible = filterComparisons(comparisons, filter);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const selectedRef = useRef<HTMLButtonElement | null>(null);
+
+  // The list scrolls on its own, so keep the selection (moved with j/k or
+  // reset by the filter) inside it. Only the list is scrolled: scrollIntoView
+  // would also move the page and yank the viewer away on first render.
+  useEffect(() => {
+    const list = listRef.current;
+    const item = selectedRef.current;
+    if (!list || !item) return;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    if (itemRect.top < listRect.top) {
+      list.scrollTop -= listRect.top - itemRect.top;
+    } else if (itemRect.bottom > listRect.bottom) {
+      list.scrollTop += itemRect.bottom - listRect.bottom;
+    }
+  }, [selectedId, filter]);
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex flex-wrap gap-1 border-b border-border p-2">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 flex-wrap gap-1 border-b border-border p-2">
         {FILTERS.map((value) => (
           <button
             key={value}
@@ -76,11 +94,13 @@ export function ComparisonList({
         ))}
       </div>
 
-      <ul className="flex-1 overflow-y-auto">
+      <ul ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {visible.map((comparison) => (
           <li key={comparison.id}>
             <button
+              ref={comparison.id === selectedId ? selectedRef : undefined}
               type="button"
+              aria-current={comparison.id === selectedId ? "true" : undefined}
               onClick={() => onSelect(comparison)}
               className={cn(
                 "flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors",
