@@ -1,3 +1,4 @@
+import { Button } from "@koyori-app/ui-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { CopyIcon, PlusIcon } from "lucide-react";
@@ -6,7 +7,6 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { ToneBadge } from "@/components/status-badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -63,10 +63,11 @@ function TokensPage() {
           <h1 className="text-2xl font-semibold tracking-tight">{t("tokens.title")}</h1>
           <p className="text-sm text-muted-foreground">{t("tokens.description")}</p>
         </div>
-        <Button onClick={() => setCreateOpen(true)}>
-          <PlusIcon className="size-3.5" />
-          {t("tokens.new")}
-        </Button>
+        <Button
+          onClick={() => setCreateOpen(true)}
+          label={t("tokens.new")}
+          icon={<PlusIcon className="size-3.5" />}
+        />
       </div>
 
       <Card>
@@ -151,9 +152,9 @@ function TokenTable({
               {/* 期限切れは失効ではないが、backend の認証は同じく弾く。使えない
                   ことが名前の隣で分かるようにする。 */}
               {isExpired(token) ? (
-                <ToneBadge tone="amber" className="ml-2">
-                  {t("tokens.expiredBadge")}
-                </ToneBadge>
+                <span className="ml-2">
+                  <ToneBadge tone="amber">{t("tokens.expiredBadge")}</ToneBadge>
+                </span>
               ) : null}
             </TableCell>
             <TableCell className="font-mono text-xs text-muted-foreground">
@@ -176,13 +177,11 @@ function TokenTable({
                 {/* 破壊的な操作なので destructive で出す。ghost のままだと
                     「表示を切り替えるだけ」の操作と見分けが付かない。 */}
                 <Button
-                  variant="destructive"
-                  size="sm"
+                  variant="danger"
                   disabled={revokePending}
                   onClick={() => onRevoke(token)}
-                >
-                  {t("tokens.revoke")}
-                </Button>
+                  label={t("tokens.revoke")}
+                />
               </TableCell>
             ) : null}
           </TableRow>
@@ -248,19 +247,17 @@ function CreateTokenDialog({
                 {issued}
               </code>
               <Button
-                variant="outline"
-                size="sm"
+                variant="secondary"
                 onClick={async () => {
                   await navigator.clipboard.writeText(issued);
                   toast.success(t("tokens.copied"));
                 }}
-              >
-                <CopyIcon className="size-3.5" />
-                {t("tokens.copy")}
-              </Button>
+                label={t("tokens.copy")}
+                icon={<CopyIcon className="size-3.5" />}
+              />
             </div>
             <DialogFooter>
-              <Button onClick={close}>{t("tokens.done")}</Button>
+              <Button onClick={close} label={t("tokens.done")} />
             </DialogFooter>
           </>
         ) : (
@@ -307,12 +304,12 @@ function CreateTokenDialog({
               </fieldset>
             </div>
             <DialogFooter>
-              <Button type="button" variant="ghost" onClick={close}>
-                {t("common.cancel")}
-              </Button>
-              <Button type="submit" disabled={create.isPending || !name.trim() || !scopes.length}>
-                {create.isPending ? t("tokens.creating") : t("tokens.create")}
-              </Button>
+              <Button variant="ghost" onClick={close} label={t("common.cancel")} />
+              <Button
+                type="submit"
+                disabled={create.isPending || !name.trim() || !scopes.length}
+                label={create.isPending ? t("tokens.creating") : t("tokens.create")}
+              />
             </DialogFooter>
           </form>
         )}

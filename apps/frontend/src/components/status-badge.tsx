@@ -1,7 +1,6 @@
-import type * as React from "react";
+import { Badge, type BadgeTone } from "@koyori-app/ui-react";
 import { useTranslation } from "react-i18next";
 
-import { Badge } from "@/components/ui/badge";
 import type { BuildStatus, ComparisonStatus, ReviewStatus } from "@/lib/api";
 import {
   buildStatusLabelKey,
@@ -10,33 +9,28 @@ import {
   comparisonStatusTone,
   reviewStatusLabelKey,
   reviewStatusTone,
-  toneClass,
-  toneDotClass,
   type Tone,
 } from "@/lib/status";
-import { cn } from "@/lib/utils";
 
-/**
- * Semantic colour layer on top of the shadcn `Badge`. shadcn only ships neutral
- * variants, so the VRT status palette lives here rather than being patched into
- * the generated component — that keeps `shadcn add badge` re-runnable.
- */
+const badgeTone: Record<Tone, BadgeTone> = {
+  green: "success",
+  amber: "warning",
+  red: "danger",
+  blue: "info",
+  gray: "neutral",
+};
+
 export function ToneBadge({
-  tone = "gray",
+  tone,
   dot = false,
-  className,
   children,
-  ...props
-}: React.ComponentProps<typeof Badge> & { tone?: Tone; dot?: boolean }) {
+}: {
+  tone: Tone;
+  dot?: boolean;
+  children: string;
+}) {
   return (
-    <Badge
-      variant="outline"
-      className={cn("gap-1.5 border-transparent ring-1 ring-inset", toneClass[tone], className)}
-      {...props}
-    >
-      {dot ? <span className={cn("size-1.5 rounded-full", toneDotClass[tone])} /> : null}
-      {children}
-    </Badge>
+    <Badge label={children} tone={badgeTone[tone]} dotColor={dot ? "currentColor" : undefined} />
   );
 }
 

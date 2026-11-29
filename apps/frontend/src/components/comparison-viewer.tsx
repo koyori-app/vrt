@@ -1,3 +1,4 @@
+import { Button as SharedButton } from "@koyori-app/ui-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -185,14 +186,12 @@ export function ComparisonViewer({
           >
             {t("comparison.approve")}
           </Button>
-          <Button
-            size="sm"
-            variant="destructive"
+          <SharedButton
+            variant="danger"
             disabled={reviewPending}
             onClick={() => onReview("reject")}
-          >
-            {t("comparison.reject")}
-          </Button>
+            label={t("comparison.reject")}
+          />
         </div>
       </div>
 

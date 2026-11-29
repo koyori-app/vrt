@@ -1,9 +1,9 @@
+import { Button } from "@koyori-app/ui-react";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { CreateTenantDialog } from "@/components/create-tenant-dialog";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { tenantsQueryOptions } from "@/lib/queries";
 
@@ -35,7 +35,7 @@ function IndexPage() {
           <CardDescription>{t("home.firstTenantDescription")}</CardDescription>
         </CardHeader>
         <CardContent>
-          <Button onClick={() => setOpen(true)}>{t("home.newTenant")}</Button>
+          <Button label={t("home.newTenant")} onClick={() => setOpen(true)} />
         </CardContent>
       </Card>
       <CreateTenantDialog open={open} onOpenChange={setOpen} />

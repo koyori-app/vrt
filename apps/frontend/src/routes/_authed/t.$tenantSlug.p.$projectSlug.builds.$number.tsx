@@ -1,3 +1,4 @@
+import { Button as SharedButton } from "@koyori-app/ui-react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon } from "lucide-react";
@@ -335,55 +336,47 @@ function BuildReview({
         </span>
         <div className="flex-1" />
         {build.mode === "storybook" && build.storybook_uploaded ? (
-          <Button variant="outline" asChild>
-            {/* Opens the actual uploaded Storybook (Chromatic's "View Storybook").
-                Served by the backend under the /api proxy; the manager UI loads its
-                assets with relative paths so it resolves under the prefixed base. */}
-            <a
-              href={`/api/v1/builds/${build.id}/storybook/`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {t("build.openStorybook")}
-            </a>
-          </Button>
+          // The uploaded Storybook loads assets relative to this backend prefix.
+          <SharedButton
+            variant="secondary"
+            href={`/api/v1/builds/${build.id}/storybook/`}
+            target="_blank"
+            label={t("build.openStorybook")}
+          />
         ) : null}
         {build.status === "failed" ? (
-          <Button
-            variant="outline"
+          <SharedButton
+            variant="secondary"
             disabled={retryBuild.isPending}
             onClick={() => retryBuild.mutate({ params: { path: { build_id: buildId } } })}
-          >
-            {t("build.retry")}
-          </Button>
+            label={t("build.retry")}
+          />
         ) : null}
         {/* Comparisons are rebuilt against the current baseline, so the reviews
             recorded on this build are discarded — hence the confirmation. */}
         {build.status === "changes_detected" || build.status === "passed" ? (
-          <Button
-            variant="outline"
+          <SharedButton
+            variant="secondary"
             disabled={recompareBuild.isPending}
             onClick={() => {
               if (!confirm(t("build.confirmRecompare"))) return;
               recompareBuild.mutate({ params: { path: { build_id: buildId } } });
             }}
-          >
-            {t("build.recompare")}
-          </Button>
+            label={t("build.recompare")}
+          />
         ) : null}
         <Button variant="success" disabled={approveBuild.isPending} onClick={onApproveBuild}>
           {t("build.approve")}
         </Button>
-        <Button
-          variant="destructive"
+        <SharedButton
+          variant="danger"
           disabled={rejectBuild.isPending}
           onClick={() => {
             if (!confirm(t("build.confirmReject"))) return;
             rejectBuild.mutate({ params: { path: { build_id: buildId } } });
           }}
-        >
-          {t("build.reject")}
-        </Button>
+          label={t("build.reject")}
+        />
       </div>
 
       <p className="text-xs text-muted-foreground">

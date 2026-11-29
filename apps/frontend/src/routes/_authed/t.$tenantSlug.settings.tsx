@@ -1,10 +1,10 @@
+import { Button } from "@koyori-app/ui-react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -210,7 +210,6 @@ function MembersCard({
                   {canManage && member.user_id !== myUserId ? (
                     <Button
                       variant="ghost"
-                      size="sm"
                       disabled={removeMember.isPending}
                       onClick={() => {
                         if (!confirm(t("tenantSettings.removeConfirm"))) return;
@@ -218,9 +217,8 @@ function MembersCard({
                           params: { path: { tenant_id: tenantId, user_id: member.user_id } },
                         });
                       }}
-                    >
-                      {t("tenantSettings.remove")}
-                    </Button>
+                      label={t("tenantSettings.remove")}
+                    />
                   ) : null}
                 </TableCell>
               </TableRow>
@@ -263,9 +261,13 @@ function MembersCard({
                 </SelectContent>
               </Select>
             </div>
-            <Button type="submit" disabled={addMember.isPending || !username.trim()}>
-              {addMember.isPending ? t("tenantSettings.adding") : t("tenantSettings.addMember")}
-            </Button>
+            <Button
+              type="submit"
+              disabled={addMember.isPending || !username.trim()}
+              label={
+                addMember.isPending ? t("tenantSettings.adding") : t("tenantSettings.addMember")
+              }
+            />
           </form>
         ) : null}
       </CardContent>
@@ -364,13 +366,11 @@ function InstallationsCard({ tenantId, canManage }: { tenantId: string; canManag
                     </span>
                   </span>
                   <Button
-                    size="sm"
-                    variant="outline"
+                    variant="secondary"
                     disabled={!canManage || claim.isPending || setupState.isPending}
                     onClick={() => claimInstallation(installation.installation_id)}
-                  >
-                    {t("tenantSettings.claim")}
-                  </Button>
+                    label={t("tenantSettings.claim")}
+                  />
                 </li>
               ))}
             </ul>
@@ -406,16 +406,15 @@ function DangerZone({ tenantId, tenantName }: { tenantId: string; tenantName: st
       </CardHeader>
       <CardContent>
         <Button
-          variant="destructive"
+          variant="danger"
           disabled={deleteTenant.isPending}
           onClick={() => {
             const answer = prompt(t("tenantSettings.deleteConfirm", { name: tenantName }));
             if (answer !== tenantName) return;
             deleteTenant.mutate({ params: { path: { tenant_id: tenantId } } });
           }}
-        >
-          {t("tenantSettings.deleteTenant")}
-        </Button>
+          label={t("tenantSettings.deleteTenant")}
+        />
       </CardContent>
     </Card>
   );

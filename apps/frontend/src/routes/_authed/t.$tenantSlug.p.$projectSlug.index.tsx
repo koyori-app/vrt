@@ -1,3 +1,4 @@
+import { Button } from "@koyori-app/ui-react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRightIcon, CopyIcon, ExternalLinkIcon, SearchIcon } from "lucide-react";
@@ -8,7 +9,6 @@ import { toast } from "sonner";
 import { buildGraph, BuildGraph } from "@/components/build-graph";
 import { CommitLink } from "@/components/commit-link";
 import { BuildStatusBadge } from "@/components/status-badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -272,21 +272,17 @@ function BuildsTable({
             </p>
             <div className="flex gap-2">
               <Button
-                variant="outline"
-                size="sm"
+                variant="secondary"
                 disabled={offset === 0 || builds.isFetching}
                 onClick={() => setOffset(Math.max(0, offset - BUILD_LIMIT))}
-              >
-                {t("builds.newer")}
-              </Button>
+                label={t("builds.newer")}
+              />
               <Button
-                variant="outline"
-                size="sm"
+                variant="secondary"
                 disabled={offset + BUILD_LIMIT >= total || builds.isFetching}
                 onClick={() => setOffset(offset + BUILD_LIMIT)}
-              >
-                {t("builds.older")}
-              </Button>
+                label={t("builds.older")}
+              />
             </div>
           </div>
         ) : null}
@@ -460,9 +456,11 @@ function ProjectSettings({ project, canEdit }: { project: Project; canEdit: bool
             </label>
           </div>
           <div className="sm:col-span-2">
-            <Button type="submit" disabled={!canEdit || update.isPending}>
-              {update.isPending ? t("common.saving") : t("projectSettings.save")}
-            </Button>
+            <Button
+              type="submit"
+              disabled={!canEdit || update.isPending}
+              label={update.isPending ? t("common.saving") : t("projectSettings.save")}
+            />
           </div>
         </form>
       </CardContent>
@@ -608,14 +606,12 @@ function GithubLink({
           <CardTitle>GitHub</CardTitle>
           {installBaseUrl && canEdit ? (
             <Button
-              variant="outline"
-              size="sm"
+              variant="secondary"
               onClick={startInstall}
               disabled={setupStateMutation.isPending}
-            >
-              {t("github.install")}
-              <ExternalLinkIcon className="size-4" />
-            </Button>
+              label={t("github.install")}
+              icon={<ExternalLinkIcon className="size-4" />}
+            />
           ) : null}
         </div>
         <CardDescription>{t("github.description")}</CardDescription>
@@ -708,9 +704,8 @@ function GithubLink({
             <Button
               type="submit"
               disabled={!canEdit || update.isPending || (!!installationId && !repo)}
-            >
-              {update.isPending ? t("common.saving") : t("github.save")}
-            </Button>
+              label={update.isPending ? t("common.saving") : t("github.save")}
+            />
           </div>
         </form>
       </CardContent>
@@ -784,16 +779,14 @@ function CiUsage({ tenantSlug, projectSlug }: { tenantSlug: string; projectSlug:
           </CardDescription>
         </div>
         <Button
-          variant="outline"
-          size="sm"
+          variant="secondary"
           onClick={async () => {
             await navigator.clipboard.writeText(snippet);
             toast.success(t("ci.copied"));
           }}
-        >
-          <CopyIcon className="size-3.5" />
-          {t("tokens.copy")}
-        </Button>
+          label={t("tokens.copy")}
+          icon={<CopyIcon className="size-3.5" />}
+        />
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-2">

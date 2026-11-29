@@ -1,3 +1,4 @@
+import { Button as SharedButton } from "@koyori-app/ui-react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, SettingsIcon } from "lucide-react";
@@ -62,10 +63,11 @@ function TenantDashboard() {
             </Link>
           </Button>
           {canCreate ? (
-            <Button size="sm" onClick={() => setNewProjectOpen(true)}>
-              <PlusIcon className="size-3.5" />
-              {t("tenant.newProject")}
-            </Button>
+            <SharedButton
+              onClick={() => setNewProjectOpen(true)}
+              label={t("tenant.newProject")}
+              icon={<PlusIcon className="size-3.5" />}
+            />
           ) : null}
         </div>
       </div>
@@ -222,12 +224,16 @@ function CreateProjectDialog({
             </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" disabled={createProject.isPending || !name || !effectiveSlug}>
-              {createProject.isPending ? t("project.creating") : t("project.create")}
-            </Button>
+            <SharedButton
+              variant="ghost"
+              onClick={() => onOpenChange(false)}
+              label={t("common.cancel")}
+            />
+            <SharedButton
+              type="submit"
+              disabled={createProject.isPending || !name || !effectiveSlug}
+              label={createProject.isPending ? t("project.creating") : t("project.create")}
+            />
           </DialogFooter>
         </form>
       </DialogContent>
