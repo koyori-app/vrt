@@ -61,7 +61,7 @@ jobs:
       # （default ブランチから読める細工済みエントリ）と再現性の懸念があるため使わない。
       # ネイティブランナーでビルドする（クロスコンパイルは mold と相性が悪いので避ける）。
       - name: Build release binary
-        run: cargo build --release -p vrt-cli
+        run: cargo build --release --locked -p vrt-cli
         working-directory: apps/backend
 
       # コンパイル成功だけを根拠に配布しない。起動時に落ちる類の破損

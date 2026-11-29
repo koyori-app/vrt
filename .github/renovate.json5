@@ -1,0 +1,32 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "schedule": ["after 5am and before 9am on monday"],
+  "timezone": "Asia/Tokyo",
+  "labels": ["dependencies"],
+  "automerge": false,
+  "rebaseWhen": "conflicted",
+  "keepUpdatedLabel": "dependencies/keep-updated",
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions", "cargo", "npm", "docker-compose", "dockerfile"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "minimumReleaseAge": "1 day",
+      "automerge": true
+    },
+    {
+      // ローカルパッチを含む、同梱 crate のマニフェストは個別に管理する。
+      "matchManagers": ["cargo"],
+      "matchFileNames": ["apps/backend/vendor/**"],
+      "enabled": false
+    },
+    {
+      // リリース用・開発用・Docker 用の Rust を一緒に更新する。
+      "matchManagers": ["rust-toolchain", "github-actions", "dockerfile"],
+      "matchDepNames": ["rust"],
+      "groupName": "rust-toolchain",
+      "automerge": false,
+      "minimumReleaseAge": null
+    }
+  ]
+}
