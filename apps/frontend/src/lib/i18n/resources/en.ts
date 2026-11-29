@@ -17,10 +17,17 @@ export const en = {
     close: "Close",
   },
   nav: {
+    workspace: "Workspace navigation",
+    openNavigation: "Open navigation",
+    tenantOverview: "Tenant overview",
+    projects: "Projects",
+    accountMenu: "Account menu for {{name}}",
+    projectsUnavailable: "Could not load projects",
+    tenantsUnavailable: "Could not load tenants",
     selectTenant: "Select tenant",
     tenants: "Tenants",
     noTenants: "No tenants yet",
-    newTenant: "New tenant",
+    newTenant: "Add tenant",
     apiTokens: "API tokens",
     language: "Language",
     signOut: "Sign out",
@@ -67,6 +74,9 @@ export const en = {
     noBuilds: "No builds yet",
   },
   builds: {
+    pagination: "Build pages",
+    page: "Page {{page}}",
+    ellipsis: "More pages",
     columns: {
       graph: "Branch graph",
       build: "Build",
@@ -183,6 +193,7 @@ export const en = {
   project: {
     missing: "No project named “{{slug}}”.",
     defaultBranchIs: "default branch {{branch}}",
+    tabsLabel: "Project sections",
     tabs: { builds: "Builds", settings: "Settings", ci: "CI usage" },
     newTitle: "New project",
     newDescription:
@@ -301,6 +312,7 @@ export const en = {
     empty: "Nothing matches this filter.",
   },
   comparison: {
+    tabsLabel: "Comparison modes",
     baseline: "Baseline",
     current: "Current",
     diff: "Diff",

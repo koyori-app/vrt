@@ -1,4 +1,4 @@
-import { Button } from "@koyori-app/ui-react";
+import { Avatar, Button } from "@koyori-app/ui-react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
@@ -150,13 +150,13 @@ function MembersCard({
               <TableRow key={member.id}>
                 <TableCell>
                   <div className="flex items-center gap-2">
-                    {member.avatar_url ? (
-                      <img
-                        src={member.avatar_url}
-                        alt=""
-                        className="size-6 shrink-0 rounded-full object-cover"
+                    <span aria-hidden="true" className="shrink-0">
+                      <Avatar
+                        name={member.display_name || member.username || member.user_id}
+                        src={member.avatar_url ?? undefined}
+                        size={24}
                       />
-                    ) : null}
+                    </span>
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium">
                         {member.display_name || member.username || member.user_id}

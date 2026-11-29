@@ -1,11 +1,10 @@
-import { Button as SharedButton } from "@koyori-app/ui-react";
-import { useRef, useState } from "react";
+import { Button as SharedButton, TabPanel, Tabs } from "@koyori-app/ui-react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ComparisonStatusBadge, ReviewStatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { contentUrl, type Comparison } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -156,6 +155,8 @@ export function ComparisonViewer({
   reviewPending: boolean;
 }) {
   const { t } = useTranslation();
+  const tabId = useId();
+  const [selectedTab, setSelectedTab] = useState<string>("side-by-side");
   const [opacity, setOpacity] = useState(50);
 
   const baselineSrc = comparison.baseline_entry_id
@@ -167,8 +168,8 @@ export function ComparisonViewer({
   const diffSrc = comparison.has_diff_image ? contentUrl.comparisonDiff(comparison.id) : null;
 
   return (
-    <div className="flex min-h-0 flex-col">
-      <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border p-4">
         <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{comparison.name}</h2>
         <ComparisonStatusBadge status={comparison.status} />
         <ReviewStatusBadge status={comparison.review_status} />
@@ -196,73 +197,95 @@ export function ComparisonViewer({
       </div>
 
       {comparison.error_message ? (
-        <p className="border-b border-border bg-destructive/10 px-4 py-2 text-xs text-destructive">
+        <p className="shrink-0 border-b border-border bg-destructive/10 px-4 py-2 text-xs text-destructive">
           {comparison.error_message}
         </p>
       ) : null}
 
-      <Tabs defaultValue="side-by-side" className="min-h-0 flex-1 overflow-y-auto p-4">
-        <TabsList>
-          <TabsTrigger value="side-by-side">{t("comparison.sideBySide")}</TabsTrigger>
-          <TabsTrigger value="swipe">{t("comparison.swipe")}</TabsTrigger>
-          <TabsTrigger value="diff">{t("comparison.diff")}</TabsTrigger>
-          <TabsTrigger value="onion">{t("comparison.onion")}</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="side-by-side" className="pt-4">
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Frame label={t("comparison.baseline")} src={baselineSrc} />
-            <Frame label={t("comparison.current")} src={currentSrc} />
-          </div>
-        </TabsContent>
-
-        <TabsContent value="swipe" className="pt-4">
-          <SwipeView baselineSrc={baselineSrc} currentSrc={currentSrc} />
-        </TabsContent>
-
-        <TabsContent value="diff" className="pt-4">
-          <Frame label={t("comparison.diff")} src={diffSrc} />
-        </TabsContent>
-
-        <TabsContent value="onion" className="space-y-4 pt-4">
-          <div className="flex items-center gap-3">
-            <span className="text-xs text-muted-foreground">{t("comparison.baseline")}</span>
-            <Slider
-              className="max-w-sm"
-              value={[opacity]}
-              min={0}
-              max={100}
-              step={1}
-              onValueChange={([value]) => setOpacity(value ?? 50)}
-            />
-            <span className="text-xs text-muted-foreground">
-              {t("comparison.currentWithOpacity", { opacity })}
-            </span>
-          </div>
-          {/* Current is stacked over baseline; the slider drives its opacity. */}
-          <div className="relative w-full">
-            {baselineSrc ? (
-              <img
-                src={baselineSrc}
-                alt={t("comparison.baseline")}
-                className="vrt-checkerboard w-full rounded-md border border-border"
-              />
-            ) : (
-              <div className="grid h-40 place-items-center rounded-md border border-dashed border-border text-xs text-muted-foreground">
-                {t("comparison.noBaseline")}
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <Tabs
+          id={tabId}
+          label={t("comparison.tabsLabel")}
+          items={[
+            { value: "side-by-side", label: t("comparison.sideBySide") },
+            { value: "swipe", label: t("comparison.swipe") },
+            { value: "diff", label: t("comparison.diff") },
+            { value: "onion", label: t("comparison.onion") },
+          ]}
+          value={selectedTab}
+          onValueChange={setSelectedTab}
+        >
+          <TabPanel value="side-by-side">
+            {selectedTab === "side-by-side" ? (
+              <div className="pt-4">
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <Frame label={t("comparison.baseline")} src={baselineSrc} />
+                  <Frame label={t("comparison.current")} src={currentSrc} />
+                </div>
               </div>
-            )}
-            {currentSrc ? (
-              <img
-                src={currentSrc}
-                alt={t("comparison.current")}
-                style={{ opacity: opacity / 100 }}
-                className="absolute inset-0 h-full w-full rounded-md object-contain object-top"
-              />
             ) : null}
-          </div>
-        </TabsContent>
-      </Tabs>
+          </TabPanel>
+
+          <TabPanel value="swipe">
+            {selectedTab === "swipe" ? (
+              <div className="pt-4">
+                <SwipeView baselineSrc={baselineSrc} currentSrc={currentSrc} />
+              </div>
+            ) : null}
+          </TabPanel>
+
+          <TabPanel value="diff">
+            {selectedTab === "diff" ? (
+              <div className="pt-4">
+                <Frame label={t("comparison.diff")} src={diffSrc} />
+              </div>
+            ) : null}
+          </TabPanel>
+
+          <TabPanel value="onion">
+            {selectedTab === "onion" ? (
+              <div className="space-y-4 pt-4">
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-muted-foreground">{t("comparison.baseline")}</span>
+                  <Slider
+                    className="max-w-sm"
+                    value={[opacity]}
+                    min={0}
+                    max={100}
+                    step={1}
+                    onValueChange={([value]) => setOpacity(value ?? 50)}
+                  />
+                  <span className="text-xs text-muted-foreground">
+                    {t("comparison.currentWithOpacity", { opacity })}
+                  </span>
+                </div>
+                {/* Current is stacked over baseline; the slider drives its opacity. */}
+                <div className="relative w-full">
+                  {baselineSrc ? (
+                    <img
+                      src={baselineSrc}
+                      alt={t("comparison.baseline")}
+                      className="vrt-checkerboard w-full rounded-md border border-border"
+                    />
+                  ) : (
+                    <div className="grid h-40 place-items-center rounded-md border border-dashed border-border text-xs text-muted-foreground">
+                      {t("comparison.noBaseline")}
+                    </div>
+                  )}
+                  {currentSrc ? (
+                    <img
+                      src={currentSrc}
+                      alt={t("comparison.current")}
+                      style={{ opacity: opacity / 100 }}
+                      className="absolute inset-0 h-full w-full rounded-md object-contain object-top"
+                    />
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </TabPanel>
+        </Tabs>
+      </div>
     </div>
   );
 }

@@ -61,7 +61,16 @@ test("full VRT flow: tenant, project, PAT, CI upload, review, approve", async ({
   await expect(page.locator("#project-slug")).toHaveValue(projectSlug);
   await page.getByRole("button", { name: "Create project" }).click();
 
-  await expect(page.getByRole("link", { name: new RegExp(projectName) })).toBeVisible();
+  const projectLink = page
+    .getByRole("navigation", { name: "Workspace navigation" })
+    .getByRole("link", { name: projectName, exact: true });
+  await expect(projectLink).toBeVisible();
+  await page.evaluate(() => {
+    document.documentElement.dataset.e2eNavigation = "same-document";
+  });
+  await projectLink.click();
+  await expect(page.getByRole("heading", { name: projectName, exact: true })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-e2e-navigation", "same-document");
 
   // ── issue a PAT through the UI ────────────────────────────────────────
   await page.goto("/settings/tokens");
