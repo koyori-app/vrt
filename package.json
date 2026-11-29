@@ -1,7 +1,7 @@
 {
   "name": "koyori-vrt",
   "private": true,
-  "packageManager": "pnpm@11.15.1",
+  "packageManager": "pnpm@11.29.0",
   "scripts": {
     "prepare": "husky",
     "test:play-trace": "node --test scripts/play-trace-storybook.test.mjs scripts/play-trace-storybook-async.test.mjs"

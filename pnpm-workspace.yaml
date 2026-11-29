@@ -1,6 +1,9 @@
 packages:
   - apps/frontend
 sharedWorkspaceLockfile: false
+engineStrict: true
 saveExact: true
+allowBuilds:
+  esbuild: false
 minimumReleaseAgeExclude:
   - '@koyori-app/ui-react@0.1.0'
