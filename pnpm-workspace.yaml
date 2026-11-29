@@ -2,3 +2,5 @@ packages:
   - apps/frontend
 sharedWorkspaceLockfile: false
 saveExact: true
+minimumReleaseAgeExclude:
+  - '@koyori-app/ui-react@0.1.0'

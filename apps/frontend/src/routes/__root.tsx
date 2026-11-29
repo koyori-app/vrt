@@ -1,3 +1,4 @@
+import koyoriUiCss from "@koyori-app/ui-react/style.css?url";
 import type { QueryClient } from "@tanstack/react-query";
 import { createRootRouteWithContext, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
@@ -71,7 +72,10 @@ export const Route = createRootRouteWithContext<RouterContext>()({
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "VRT" },
     ],
-    links: [{ rel: "stylesheet", href: appCss }],
+    links: [
+      { rel: "stylesheet", href: koyoriUiCss },
+      { rel: "stylesheet", href: appCss },
+    ],
   }),
   component: RootComponent,
 });

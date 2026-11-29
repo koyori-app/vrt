@@ -1,10 +1,10 @@
+import { Button } from "@koyori-app/ui-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -92,12 +92,18 @@ export function CreateTenantDialog({
             </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" disabled={createTenant.isPending || !name || !effectiveSlug}>
-              {createTenant.isPending ? t("createTenant.submitting") : t("createTenant.submit")}
-            </Button>
+            <Button
+              variant="ghost"
+              label={t("common.cancel")}
+              onClick={() => onOpenChange(false)}
+            />
+            <Button
+              type="submit"
+              disabled={createTenant.isPending || !name || !effectiveSlug}
+              label={
+                createTenant.isPending ? t("createTenant.submitting") : t("createTenant.submit")
+              }
+            />
           </DialogFooter>
         </form>
       </DialogContent>
