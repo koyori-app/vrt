@@ -60,7 +60,7 @@ url = "2.5"
 # 割れるのを防ぐ）。idna 経由で既にツリーに存在する crate なので追加コストは無い。
 unicode-normalization = "0.1"
 utoipa = { version = "5.4.0", features = ["uuid", "chrono", "time"] }
-validator = { version = "0.20.0", features = ["derive"] }
+validator = { version = "0.21.0", features = ["derive"] }
 # Storybook バンドル（storybook-static.zip）の展開用。
 zip = { version = "8.6", default-features = false, features = ["deflate"] }
 tempfile = "3"
