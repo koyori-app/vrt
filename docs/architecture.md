@@ -362,6 +362,18 @@ runnerを別ホストへ置く場合、localディレクトリは共有できな
 デプロイ停止時は runner が新しい job の取得を止め、進行中の build の完了を待つ。同梱の
 Compose は `stop_grace_period: 1h` を設定しているため、Dokploy 側でも停止猶予を同等以上に
 する。猶予を超えて強制終了された job は apalis の孤児回収後に同じ task として再実行される。
+先行取得は 1 件に絞ってあり（`buffer_size = 1`）、runner は空いているときだけ次の job を
+ロックする。2 replicas なら 2 件を 1 件ずつ並列に処理し、停止時に未着手の job を抱えない。
+1 ビルドの撮影全体には `RENDER_BUILD_TIMEOUT_SECS`（既定 1800 秒）の上限があり、超えた
+ビルドは自動リトライせず `failed`（`vrt` / `render_timeout`）になる。上限は停止猶予より短くする。
+
+外部 runner は DB とストレージへ接続せず、画面で発行した `rnr_` トークンで API の
+`/v1/runner/*` を通して同じ `render_build` キューを消費する。サービス共有 runner
+（`ADMIN_USERNAMES` のサービス管理者が `/settings/runners` で発行）は全テナントを、
+テナント専属 runner（テナント admin がテナント設定で発行）はそのテナントのビルドだけを処理する。
+ジョブ操作はすべて `worker_id`（`http-runner:{runner_id}:{uuid}`）と `apalis.jobs.lock_by` の
+一致で検査し、孤児回収や失効でリースを失った runner の遅い要求は 409 で拒否する。
+導入・監視・ロールバックの手順は [runner-operations.md](runner-operations.md) を参照する。
 
 ## ストレージ
 
