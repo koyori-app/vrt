@@ -113,3 +113,75 @@ fn invalid_heartbeat_staleness_stops_worker_and_runner_startup() {
         }
     }
 }
+
+fn start_runner(variables: &[(&str, &str)]) -> Output {
+    start_binary(env!("CARGO_BIN_EXE_vrt-runner"), variables)
+}
+
+/// 1 ビルドの上限秒数は、接続より前に厳格に検証する（0・負数・単位付き・空は拒否）。
+#[test]
+fn invalid_render_build_timeout_stops_runner_startup() {
+    for value in ["0", "-1", "30m", ""] {
+        let output = start_runner(&[
+            ("DATABASE_URL", "not-a-database-url"),
+            ("CHROMIUM_PATH", "/not/a/chromium"),
+            ("RENDER_BUILD_TIMEOUT_SECS", value),
+        ]);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("RENDER_BUILD_TIMEOUT_SECS") && stderr.contains(&format!("`{value}`")),
+            "invalid timeout {value:?} must stop vrt-runner before connections: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn invalid_retention_days_stop_runner_startup() {
+    let output = start_runner(&[
+        ("DATABASE_URL", "not-a-database-url"),
+        ("CHROMIUM_PATH", "/not/a/chromium"),
+        ("STORAGE_MIN_RETENTION_DAYS", "90d"),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("STORAGE_MIN_RETENTION_DAYS") && stderr.contains("90d"),
+        "{stderr}"
+    );
+}
+
+/// HTTP モードは VRT_URL を API と同じ基準で検証し、DATABASE_URL との同時指定を拒否する。
+#[test]
+fn http_runner_mode_rejects_bad_urls_and_database_access() {
+    for value in [
+        "vrt.example.test",
+        "http:/vrt.example.test",
+        "ftp://vrt.example.test",
+    ] {
+        let output = start_runner(&[
+            ("VRT_RUNNER_TOKEN", "rnr_test"),
+            ("VRT_URL", value),
+            ("CHROMIUM_PATH", "/not/a/chromium"),
+        ]);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("VRT_URL") && stderr.contains(value),
+            "invalid VRT_URL {value} must stop vrt-runner: {stderr}"
+        );
+    }
+
+    let output = start_runner(&[
+        ("VRT_RUNNER_TOKEN", "rnr_test"),
+        ("VRT_URL", "https://vrt.example.test/api"),
+        ("DATABASE_URL", "postgres://vrt@localhost/vrt"),
+        ("CHROMIUM_PATH", "/not/a/chromium"),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("DATABASE_URL") && stderr.contains("VRT_RUNNER_TOKEN"),
+        "{stderr}"
+    );
+}
