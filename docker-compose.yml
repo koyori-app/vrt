@@ -29,7 +29,7 @@
 
 services:
   db:
-    image: postgres:17
+    image: postgres:19
     environment:
       POSTGRES_USER: vrt
       POSTGRES_PASSWORD: vrt
