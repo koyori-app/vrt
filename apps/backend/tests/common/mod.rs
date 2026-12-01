@@ -498,6 +498,10 @@ pub struct TestAppOptions {
     pub test_login: bool,
     /// Storybook 受付可否をテストごとに明示する。`None` は通常設定のまま。
     pub storybook_render_enabled: Option<bool>,
+    /// API プロセス内の render worker を起動しない（外部 runner だけで回す試験用）。
+    pub without_render_worker: bool,
+    /// この TestApp の OAuth ユーザーを `ADMIN_USERNAMES`（サービス管理者）に入れる。
+    pub oauth_user_is_service_admin: bool,
 }
 
 pub struct TestApp {
@@ -557,6 +561,9 @@ impl TestApp {
         if let Some(enabled) = options.storybook_render_enabled {
             settings.storybook_render_enabled_override = Some(enabled);
         }
+        settings.admin_usernames = options
+            .oauth_user_is_service_admin
+            .then(|| provider.username.clone());
 
         // GitHub App は「設定されていれば有効」。既定（`TestApp::new`）では未設定のまま
         // 起動して、連携が無効なときにフローが壊れないことも同時に確かめる。
@@ -667,7 +674,9 @@ impl TestApp {
         backend::server::spawn_compare_build_worker(&state, worker_shutdown_rx.clone());
         backend::server::spawn_github_status_worker(&state, worker_shutdown_rx.clone());
         backend::server::spawn_github_webhook_worker(&state, worker_shutdown_rx.clone());
-        backend::server::spawn_render_build_worker(&state, worker_shutdown_rx);
+        if !options.without_render_worker {
+            backend::server::spawn_render_build_worker(&state, worker_shutdown_rx);
+        }
 
         let client = Client::builder()
             .cookie_store(true)
