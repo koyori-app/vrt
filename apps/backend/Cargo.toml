@@ -28,7 +28,7 @@ auth-core-gitlab = { git = "https://github.com/koyori-app/auth-core", rev = "f63
 forge-core = { git = "https://github.com/koyori-app/auth-core", rev = "f63bab00f9a40c321f6b07b0e45376fd2cc018b0" }
 forge-github = { git = "https://github.com/koyori-app/auth-core", rev = "f63bab00f9a40c321f6b07b0e45376fd2cc018b0" }
 axum = { version = "0.8.8", features = ["macros"] }
-base64 = "0.22.1"
+base64 = "0.23.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Storybook バンドルのレンダリング用ヘッドレス Chromium ドライバ。
 # 0.9 系は tokio 専用（async-std feature が廃止された）ため runtime feature の指定は不要。
