@@ -34,11 +34,18 @@ pub struct QueueHealthResponse {
     /// 最新ハートビートの古さ（秒）。ワーカーの登録が無ければ null。
     #[schema(nullable)]
     pub newest_heartbeat_age_seconds: Option<u64>,
-    /// 一度も取得されていない待ちジョブ数。
+    /// 取得を待っているジョブ数（孤児回収で戻ったものと再試行待ちを含む）。
     pub waiting_jobs: i64,
     /// その最古の待ち時間（秒）。待ちが無ければ null。
     #[schema(nullable)]
     pub oldest_wait_seconds: Option<u64>,
+    /// 実行中のジョブ数。
+    pub running_jobs: i64,
+    /// 直近 10 分に起動したワーカー数（再起動ループの目安）。
+    pub recent_worker_starts: i64,
+    /// 検知した異常（`no_live_workers` / `oldest_wait_exceeded` / `restart_loop`）。
+    #[schema(value_type = Vec<String>)]
+    pub alerts: Vec<job::liveness::QueueAlert>,
 }
 
 /// `/v1/health/queues` の応答。
@@ -67,7 +74,21 @@ pub struct QueuesHealthResponse {
 pub async fn queues_health(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
 ) -> Result<Json<QueuesHealthResponse>, crate::error::AppError> {
-    let queues = job::liveness::queue_health(&state.pg_pool, state.liveness.stale_after)
+    // Storybook を受け付ける構成では、runner が一度も起動していなくても
+    // render_build を「消費者 0 台」として出す。
+    let render_expected = state.settings.storybook_render_enabled()
+        || service::runners::has_any_active_runner(&state.db).await?;
+    let render_queue = state.render_build_storage.config().queue().to_string();
+    let expected: Vec<&str> = if render_expected {
+        vec![render_queue.as_str()]
+    } else {
+        Vec::new()
+    };
+    let config = job::liveness::QueueHealthConfig::new(
+        state.liveness.stale_after,
+        std::time::Duration::from_secs(state.settings.queue_alert_oldest_wait_secs),
+    );
+    let queues = job::liveness::queue_health_with_config(&state.pg_pool, &config, &expected)
         .await
         .map_err(|e| crate::error::AppError::Internal(anyhow::anyhow!("read queue health: {e}")))?;
 
@@ -80,6 +101,9 @@ pub async fn queues_health(
                 newest_heartbeat_age_seconds: q.newest_heartbeat_age.map(|d| d.as_secs()),
                 waiting_jobs: q.waiting_jobs,
                 oldest_wait_seconds: q.oldest_wait.map(|d| d.as_secs()),
+                running_jobs: q.running_jobs,
+                recent_worker_starts: q.recent_worker_starts,
+                alerts: q.alerts,
             })
             .collect(),
     }))

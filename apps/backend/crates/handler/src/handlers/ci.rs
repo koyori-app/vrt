@@ -113,7 +113,11 @@ pub async fn create_build(
 
     // Chromium が無いサーバーで storybook ビルドを作らせると、
     // finalize 後に必ずジョブが落ちる。作成時点で断る。
-    if mode == BuildMode::Storybook && !state.settings.storybook_render_enabled() {
+    // サービス共有・このテナント専属の外部 runner が登録されていれば受け付ける。
+    if mode == BuildMode::Storybook
+        && !state.settings.storybook_render_enabled()
+        && !service::runners::has_active_runner_for_tenant(&state.db, project.tenant_id).await?
+    {
         return Err(AppError::BadRequestDetail(
             "storybook rendering not configured".into(),
         ));
