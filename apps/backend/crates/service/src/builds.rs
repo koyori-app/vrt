@@ -209,6 +209,7 @@ pub async fn create_build<C: ConnectionTrait>(
         created_at: Set(Utc::now().fixed_offset()),
         completed_at: Set(None),
         recompare_requested_at: Set(None),
+        claimed_by: Set(None),
     }
     .insert(db)
     .await?)
@@ -223,6 +224,23 @@ pub async fn get_build<C: ConnectionTrait>(
         .one(db)
         .await?
         .ok_or(AppError::NotFound)
+}
+
+/// レンダリングを claim した runner 名を記録する。
+pub async fn set_claimed_by<C: ConnectionTrait>(
+    db: &C,
+    build_id: Uuid,
+    claimed_by: String,
+) -> Result<(), AppError> {
+    builds::Entity::update_many()
+        .col_expr(
+            builds::Column::ClaimedBy,
+            sea_orm::sea_query::Expr::value(claimed_by),
+        )
+        .filter(builds::Column::Id.eq(build_id))
+        .exec(db)
+        .await?;
+    Ok(())
 }
 
 /// プロジェクトのビルド一覧（新しい順）。
@@ -1038,6 +1056,8 @@ pub async fn retry_failed(
             // 失敗した再比較ビルドが由来印付きの queued に戻り、描画待ちのまま
             // 回収経路の比較ジョブを受け入れてしまう。
             active.recompare_requested_at = Set(None);
+            // 再実行は別の runner が claim し直すので、前回の記録を消す。
+            active.claimed_by = Set(None);
             active.total_count = Set(0);
             active.changed_count = Set(0);
             active.added_count = Set(0);

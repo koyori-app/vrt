@@ -72,6 +72,9 @@ pub struct BuildResponse {
     pub created_at: DateTime<Utc>,
     #[schema(value_type = Option<String>, format = "date-time", nullable)]
     pub completed_at: Option<DateTime<Utc>>,
+    /// レンダリングを claim した runner 名（storybook モードのみ）。
+    #[schema(nullable)]
+    pub claimed_by: Option<String>,
 }
 
 impl From<builds::Model> for BuildResponse {
@@ -107,6 +110,7 @@ impl From<builds::Model> for BuildResponse {
             approved_at: model.approved_at.map(|t| t.with_timezone(&Utc)),
             created_at: model.created_at.with_timezone(&Utc),
             completed_at: model.completed_at.map(|t| t.with_timezone(&Utc)),
+            claimed_by: model.claimed_by,
         }
     }
 }

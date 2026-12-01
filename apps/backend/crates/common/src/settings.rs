@@ -117,6 +117,50 @@ pub struct Settings {
     /// [`load_settings`] が起動を拒否する。
     #[serde(default)]
     pub test_login_enabled: bool,
+
+    /// サービス全体の管理者とするユーザー名（env `ADMIN_USERNAMES`、カンマ区切り）。
+    ///
+    /// 未設定・空なら該当者なし。サービス共有 runner の管理（`/v1/runners`）に使う。
+    pub admin_usernames: Option<String>,
+    /// 1 ビルドのレンダリング全体に掛ける上限秒数（env `RENDER_BUILD_TIMEOUT_SECS`）。
+    #[serde(default = "default_render_build_timeout_secs")]
+    #[validate(range(min = 1, message = "RENDER_BUILD_TIMEOUT_SECS must be at least 1"))]
+    pub render_build_timeout_secs: u64,
+    /// 最古の待ちジョブがこの秒数を超えたら `/v1/health/queues` で警告する
+    /// （env `QUEUE_ALERT_OLDEST_WAIT_SECS`）。
+    #[serde(default = "default_queue_alert_oldest_wait_secs")]
+    #[validate(range(min = 1, message = "QUEUE_ALERT_OLDEST_WAIT_SECS must be at least 1"))]
+    pub queue_alert_oldest_wait_secs: u64,
+}
+
+/// 1 ビルドの最大レンダリング時間の既定値（30 分）。
+///
+/// Compose の `stop_grace_period: 1h` より短くし、停止時に後始末の余裕を残す。
+pub const DEFAULT_RENDER_BUILD_TIMEOUT_SECS: u64 = 1800;
+
+/// 最古の待ちジョブを警告する既定の閾値（5 分）。
+pub const DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS: u64 = 300;
+
+/// 正の整数の環境変数を読む。未設定なら `default`、不正値（0・負数・単位付き・空）はエラー。
+///
+/// `Settings` を使わない `vrt-runner` でも、API と同じ基準で起動時に検証するために使う。
+pub fn parse_positive_u64_env(name: &str, default: u64) -> Result<u64, std::io::Error> {
+    match std::env::var(name) {
+        Ok(raw) => raw
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|value| *value >= 1)
+            .ok_or_else(|| {
+                std::io::Error::other(format!(
+                    "{name} must be a positive integer (seconds/days), got `{raw}`"
+                ))
+            }),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(std::env::VarError::NotUnicode(raw)) => Err(std::io::Error::other(format!(
+            "{name} must be a positive integer, got {raw:?}"
+        ))),
+    }
 }
 
 /// GitHub API の既定ベース URL。
@@ -172,6 +216,17 @@ impl Settings {
             .is_some_and(|p| !p.trim().is_empty())
     }
 
+    /// `ADMIN_USERNAMES` に含まれるユーザーか（前後空白除去・ASCII 大文字小文字無視）。
+    pub fn is_service_admin(&self, username: &str) -> bool {
+        self.admin_usernames.as_deref().is_some_and(|names| {
+            names
+                .split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .any(|name| name.eq_ignore_ascii_case(username.trim()))
+        })
+    }
+
     /// GitHub API のベース URL（末尾スラッシュを落とした形）。
     pub fn github_api_base_url(&self) -> String {
         self.github_api_base_url
@@ -208,6 +263,14 @@ fn default_render_worker_enabled() -> bool {
 
 fn default_job_workers_enabled() -> bool {
     true
+}
+
+fn default_render_build_timeout_secs() -> u64 {
+    DEFAULT_RENDER_BUILD_TIMEOUT_SECS
+}
+
+fn default_queue_alert_oldest_wait_secs() -> u64 {
+    DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS
 }
 
 pub fn load_settings() -> Result<Settings, anyhow::Error> {
@@ -326,7 +389,37 @@ mod tests {
             job_workers_enabled: default_job_workers_enabled(),
             storybook_render_enabled_override: None,
             test_login_enabled: false,
+            admin_usernames: None,
+            render_build_timeout_secs: DEFAULT_RENDER_BUILD_TIMEOUT_SECS,
+            queue_alert_oldest_wait_secs: DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS,
         }
+    }
+
+    #[test]
+    fn service_admins_are_matched_case_insensitively_from_a_comma_list() {
+        let mut settings = base_settings("https://app.example.com");
+        assert!(!settings.is_service_admin("alice"));
+
+        settings.admin_usernames = Some(String::new());
+        assert!(!settings.is_service_admin("alice"));
+        assert!(!settings.is_service_admin(""));
+
+        settings.admin_usernames = Some(" alice , Bob ,,".into());
+        assert!(settings.is_service_admin("alice"));
+        assert!(settings.is_service_admin("ALICE"));
+        assert!(settings.is_service_admin("bob"));
+        assert!(!settings.is_service_admin("carol"));
+        assert!(!settings.is_service_admin(""));
+        assert!(!settings.is_service_admin("ali"));
+    }
+
+    #[test]
+    fn render_build_timeout_defaults_to_thirty_minutes() {
+        assert_eq!(DEFAULT_RENDER_BUILD_TIMEOUT_SECS, 1800);
+        let mut settings = base_settings("https://app.example.com");
+        assert!(settings.validate().is_ok());
+        settings.render_build_timeout_secs = 0;
+        assert!(settings.validate().is_err());
     }
 
     fn check(url: &str) -> bool {

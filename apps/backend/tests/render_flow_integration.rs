@@ -2014,6 +2014,8 @@ async fn processing_storybook_build_recovers_compare_handoff_idempotently() {
         storage: fx.app.state.storage.clone(),
         github_status_storage: fx.app.state.github_status_storage.clone(),
         compare_build_storage: compare_storage,
+        render_build_timeout: std::time::Duration::from_secs(60),
+        runner_name: None,
     };
     let task_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
         .parse()

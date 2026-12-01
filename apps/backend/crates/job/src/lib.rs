@@ -5,6 +5,7 @@ pub mod github_status;
 pub mod github_webhook;
 pub mod liveness;
 pub mod render_build;
+pub mod runner_protocol;
 
 use std::sync::Arc;
 
@@ -54,6 +55,11 @@ pub struct RenderJobState {
     pub github_status_storage: Arc<GithubStatusStorage>,
     /// レンダリング成功後に比較処理を投入するキュー。
     pub compare_build_storage: Arc<CompareBuildStorage>,
+    /// 1 ビルドのレンダリング全体の上限（`RENDER_BUILD_TIMEOUT_SECS`）。
+    pub render_build_timeout: std::time::Duration,
+    /// `builds.claimed_by` とビルドログに残す runner 名。
+    /// `None` なら worker 起動時に worker ID で埋める。
+    pub runner_name: Option<String>,
 }
 
 /// apalis 用 Postgres プールの既定上限。
@@ -91,7 +97,20 @@ pub async fn ensure_apalis_schema(pool: &PgPool) -> Result<(), anyhow::Error> {
             // （apalis 側でも `PostgresStorage<(), (), ()>` に生えている）。
             apalis_postgres::PostgresStorage::<(), (), ()>::setup(pool)
                 .await
-                .map_err(|e| anyhow::anyhow!("setup apalis schema: {e}"))
+                .map_err(|e| anyhow::anyhow!("setup apalis schema: {e}"))?;
+            // apalis の登録 SQL は `started_at` を埋めない。再起動ループを
+            // `/v1/health/queues` で数えられるよう、行の作成時刻を既定値で入れる。
+            sqlx::query("ALTER TABLE apalis.workers ALTER COLUMN started_at SET DEFAULT NOW()")
+                .execute(pool)
+                .await
+                .map_err(|e| anyhow::anyhow!("set apalis.workers.started_at default: {e}"))?;
+            sqlx::query(
+                "UPDATE apalis.workers SET started_at = last_seen WHERE started_at IS NULL",
+            )
+            .execute(pool)
+            .await
+            .map_err(|e| anyhow::anyhow!("backfill apalis.workers.started_at: {e}"))?;
+            Ok::<(), anyhow::Error>(())
         })
         .await?;
     Ok(())

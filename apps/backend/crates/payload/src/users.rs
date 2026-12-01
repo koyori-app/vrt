@@ -50,6 +50,8 @@ pub struct MeResponse {
     /// 表示言語。`null` は未設定（クライアント側の判定に任せる）。
     #[schema(nullable)]
     pub language: Option<Language>,
+    /// `ADMIN_USERNAMES` に含まれるサービス管理者か（サービス共有 runner を管理できる）。
+    pub is_service_admin: bool,
 }
 
 /// プロフィールの更新。
@@ -66,9 +68,11 @@ pub struct UpdateMeRequest {
     pub language: Option<Option<Language>>,
 }
 
-impl From<entity::users::Model> for MeResponse {
-    fn from(model: entity::users::Model) -> Self {
+impl MeResponse {
+    /// `is_service_admin` は設定から決まるため、渡し忘れないよう引数で受け取る。
+    pub fn from_user(model: entity::users::Model, is_service_admin: bool) -> Self {
         Self {
+            is_service_admin,
             id: model.id,
             username: model.username,
             display_name: model.display_name,

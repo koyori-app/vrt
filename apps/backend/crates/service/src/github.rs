@@ -1345,6 +1345,7 @@ mod tests {
             created_at: Utc::now().fixed_offset(),
             completed_at: None,
             recompare_requested_at: None,
+            claimed_by: None,
         }
     }
 
@@ -1544,6 +1545,9 @@ mod tests {
             job_workers_enabled: true,
             storybook_render_enabled_override: None,
             test_login_enabled: false,
+            admin_usernames: None,
+            render_build_timeout_secs: common::settings::DEFAULT_RENDER_BUILD_TIMEOUT_SECS,
+            queue_alert_oldest_wait_secs: common::settings::DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS,
         };
         assert!(github_app(&settings, &http).is_none());
 
@@ -1591,6 +1595,9 @@ mod tests {
             job_workers_enabled: true,
             storybook_render_enabled_override: None,
             test_login_enabled: false,
+            admin_usernames: None,
+            render_build_timeout_secs: common::settings::DEFAULT_RENDER_BUILD_TIMEOUT_SECS,
+            queue_alert_oldest_wait_secs: common::settings::DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS,
         };
         assert_eq!(settings.github_api_base_url(), "https://api.github.com");
         settings.github_api_base_url = Some("http://127.0.0.1:8080/".into());

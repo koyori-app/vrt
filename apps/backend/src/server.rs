@@ -53,6 +53,13 @@ pub fn render_job_state_from(state: &AppState) -> Option<RenderJobState> {
         storage: state.storage.clone(),
         github_status_storage: state.github_status_storage.clone(),
         compare_build_storage: state.compare_build_storage.clone(),
+        render_build_timeout: std::time::Duration::from_secs(
+            state.settings.render_build_timeout_secs,
+        ),
+        runner_name: std::env::var("RUNNER_NAME")
+            .ok()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty()),
     })
 }
 
@@ -201,13 +208,17 @@ pub fn spawn_render_build_worker(
 /// HTTP API から独立した runner も利用できる Render worker の共通起動口。
 pub fn spawn_render_build_worker_with_state(
     storage: Arc<RenderBuildStorage>,
-    job_state: RenderJobState,
+    mut job_state: RenderJobState,
     shutdown: watch::Receiver<bool>,
 ) -> SpawnedWorker {
     let storage = storage.as_ref().clone();
 
     let queue = storage.config().queue().to_string();
     let worker_id = worker_name(&queue);
+    // RUNNER_NAME が無ければ worker ID を claim の記録に使う（プロセスごとに一意）。
+    job_state
+        .runner_name
+        .get_or_insert_with(|| worker_id.clone());
     info!(%queue, worker = %worker_id, "starting render_build worker");
 
     let worker = WorkerBuilder::new(worker_id.clone())
