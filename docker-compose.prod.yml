@@ -44,7 +44,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # 18 以降のイメージは版ごとのサブディレクトリにデータを置くので、親の /var/lib/postgresql にマウントする
+      - postgres-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -296,5 +297,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  pgdata:
+  postgres-data:
   uploads:
