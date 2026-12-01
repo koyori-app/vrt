@@ -553,7 +553,7 @@ dependencies = [
  "base64",
  "chrono",
  "hkdf 0.13.0",
- "rand 0.10.2",
+ "rand 0.10.4",
  "reqwest 0.13.4",
  "serde",
  "serde_json",
@@ -699,7 +699,7 @@ dependencies = [
  "hmac 0.13.0",
  "http",
  "http-body",
- "rand 0.10.2",
+ "rand 0.10.4",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -1812,7 +1812,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee93edf3c501f0035bbeffeccfed0b79e14c311f12195ec0e661e114a0f60da4"
 dependencies = [
  "portable-atomic",
- "rand 0.10.2",
+ "rand 0.10.4",
  "web-time",
 ]
 
@@ -3724,7 +3724,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
- "rand 0.10.2",
+ "rand 0.10.4",
  "rand_pcg",
  "ring",
  "rustc-hash",
@@ -3801,9 +3801,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.2"
+version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7f5fa3a058cd35567ef9bfa5e75732bee0f9e4c55fa90477bef2dfcdbc4be80"
+checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
@@ -4661,7 +4661,7 @@ dependencies = [
  "image",
  "object_store",
  "payload",
- "rand 0.10.2",
+ "rand 0.10.4",
  "redis",
  "reqwest 0.13.4",
  "sea-orm",
@@ -5176,7 +5176,7 @@ dependencies = [
  "log",
  "md-5 0.11.0",
  "memchr",
- "rand 0.10.2",
+ "rand 0.10.4",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -5373,7 +5373,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.52.0",
