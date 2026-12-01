@@ -74,6 +74,7 @@ export type ReviewStatus = Schemas["ReviewStatus"];
 export type PersonalToken = Schemas["PersonalTokenResponse"];
 export type Scope = Schemas["Scope"];
 export type GithubInstallation = Schemas["GithubInstallationResponse"];
+export type Runner = Schemas["RunnerResponse"];
 
 /**
  * Pull a human-readable message out of an `AppError` JSON body.

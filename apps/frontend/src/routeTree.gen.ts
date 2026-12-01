@@ -15,6 +15,7 @@ import { Route as AuthedIndexRouteImport } from './routes/_authed/index'
 import { Route as ApiSplatRouteImport } from './routes/api.$'
 import { Route as AuthedGithubSetupRouteImport } from './routes/_authed/github.setup'
 import { Route as AuthedSettingsLanguageRouteImport } from './routes/_authed/settings.language'
+import { Route as AuthedSettingsRunnersRouteImport } from './routes/_authed/settings.runners'
 import { Route as AuthedSettingsTokensRouteImport } from './routes/_authed/settings.tokens'
 import { Route as AuthedTTenantSlugIndexRouteImport } from './routes/_authed/t.$tenantSlug.index'
 import { Route as AuthedTTenantSlugSettingsRouteImport } from './routes/_authed/t.$tenantSlug.settings'
@@ -48,6 +49,11 @@ const AuthedGithubSetupRoute = AuthedGithubSetupRouteImport.update({
 const AuthedSettingsLanguageRoute = AuthedSettingsLanguageRouteImport.update({
   id: '/settings/language',
   path: '/settings/language',
+  getParentRoute: () => AuthedRoute,
+} as any)
+const AuthedSettingsRunnersRoute = AuthedSettingsRunnersRouteImport.update({
+  id: '/settings/runners',
+  path: '/settings/runners',
   getParentRoute: () => AuthedRoute,
 } as any)
 const AuthedSettingsTokensRoute = AuthedSettingsTokensRouteImport.update({
@@ -85,6 +91,7 @@ export interface FileRoutesByFullPath {
   '/api/$': typeof ApiSplatRoute
   '/github/setup': typeof AuthedGithubSetupRoute
   '/settings/language': typeof AuthedSettingsLanguageRoute
+  '/settings/runners': typeof AuthedSettingsRunnersRoute
   '/settings/tokens': typeof AuthedSettingsTokensRoute
   '/t/$tenantSlug/settings': typeof AuthedTTenantSlugSettingsRoute
   '/t/$tenantSlug/': typeof AuthedTTenantSlugIndexRoute
@@ -97,6 +104,7 @@ export interface FileRoutesByTo {
   '/': typeof AuthedIndexRoute
   '/github/setup': typeof AuthedGithubSetupRoute
   '/settings/language': typeof AuthedSettingsLanguageRoute
+  '/settings/runners': typeof AuthedSettingsRunnersRoute
   '/settings/tokens': typeof AuthedSettingsTokensRoute
   '/t/$tenantSlug/settings': typeof AuthedTTenantSlugSettingsRoute
   '/t/$tenantSlug': typeof AuthedTTenantSlugIndexRoute
@@ -111,6 +119,7 @@ export interface FileRoutesById {
   '/_authed/': typeof AuthedIndexRoute
   '/_authed/github/setup': typeof AuthedGithubSetupRoute
   '/_authed/settings/language': typeof AuthedSettingsLanguageRoute
+  '/_authed/settings/runners': typeof AuthedSettingsRunnersRoute
   '/_authed/settings/tokens': typeof AuthedSettingsTokensRoute
   '/_authed/t/$tenantSlug/settings': typeof AuthedTTenantSlugSettingsRoute
   '/_authed/t/$tenantSlug/': typeof AuthedTTenantSlugIndexRoute
@@ -125,6 +134,7 @@ export interface FileRouteTypes {
     | '/api/$'
     | '/github/setup'
     | '/settings/language'
+    | '/settings/runners'
     | '/settings/tokens'
     | '/t/$tenantSlug/settings'
     | '/t/$tenantSlug/'
@@ -137,6 +147,7 @@ export interface FileRouteTypes {
     | '/'
     | '/github/setup'
     | '/settings/language'
+    | '/settings/runners'
     | '/settings/tokens'
     | '/t/$tenantSlug/settings'
     | '/t/$tenantSlug'
@@ -150,6 +161,7 @@ export interface FileRouteTypes {
     | '/_authed/'
     | '/_authed/github/setup'
     | '/_authed/settings/language'
+    | '/_authed/settings/runners'
     | '/_authed/settings/tokens'
     | '/_authed/t/$tenantSlug/settings'
     | '/_authed/t/$tenantSlug/'
@@ -207,6 +219,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedSettingsLanguageRouteImport
       parentRoute: typeof AuthedRoute
     }
+    '/_authed/settings/runners': {
+      id: '/_authed/settings/runners'
+      path: '/settings/runners'
+      fullPath: '/settings/runners'
+      preLoaderRoute: typeof AuthedSettingsRunnersRouteImport
+      parentRoute: typeof AuthedRoute
+    }
     '/_authed/settings/tokens': {
       id: '/_authed/settings/tokens'
       path: '/settings/tokens'
@@ -249,6 +268,7 @@ interface AuthedRouteChildren {
   AuthedIndexRoute: typeof AuthedIndexRoute
   AuthedGithubSetupRoute: typeof AuthedGithubSetupRoute
   AuthedSettingsLanguageRoute: typeof AuthedSettingsLanguageRoute
+  AuthedSettingsRunnersRoute: typeof AuthedSettingsRunnersRoute
   AuthedSettingsTokensRoute: typeof AuthedSettingsTokensRoute
   AuthedTTenantSlugSettingsRoute: typeof AuthedTTenantSlugSettingsRoute
   AuthedTTenantSlugIndexRoute: typeof AuthedTTenantSlugIndexRoute
@@ -260,6 +280,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedIndexRoute: AuthedIndexRoute,
   AuthedGithubSetupRoute: AuthedGithubSetupRoute,
   AuthedSettingsLanguageRoute: AuthedSettingsLanguageRoute,
+  AuthedSettingsRunnersRoute: AuthedSettingsRunnersRoute,
   AuthedSettingsTokensRoute: AuthedSettingsTokensRoute,
   AuthedTTenantSlugSettingsRoute: AuthedTTenantSlugSettingsRoute,
   AuthedTTenantSlugIndexRoute: AuthedTTenantSlugIndexRoute,

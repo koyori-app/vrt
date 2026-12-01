@@ -15,6 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { RunnersSection } from "@/components/runners-section";
 import { ToneBadge } from "@/components/status-badge";
 import {
   Table,
@@ -68,6 +69,10 @@ function TenantSettings() {
 
       <MembersCard tenantId={tenant.id} myUserId={me.id} myRole={role} />
       <InstallationsCard tenantId={tenant.id} canManage={roleAtLeast(role, "admin")} />
+      <RunnersSection
+        scope={{ kind: "tenant", tenantId: tenant.id }}
+        canManage={roleAtLeast(role, "admin")}
+      />
       {roleAtLeast(role, "owner") ? (
         <DangerZone tenantId={tenant.id} tenantName={tenant.name} />
       ) : null}

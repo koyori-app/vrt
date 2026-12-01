@@ -4765,6 +4765,862 @@
         }
       }
     },
+    "/v1/runner/jobs/{task_id}/complete": {
+      "post": {
+        "tags": [
+          "Runner Protocol"
+        ],
+        "summary": "撮影の完了を報告",
+        "description": "ビルドを processing に進めて比較ジョブを投入し、ジョブを完了にする。再送は冪等。",
+        "operationId": "complete_job",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "description": "ジョブ ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerCompleteJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "完了しました"
+          },
+          "401": {
+            "description": "runner トークンが無効です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "リースを失っています",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/runner/jobs/{task_id}/fail": {
+      "post": {
+        "tags": [
+          "Runner Protocol"
+        ],
+        "summary": "撮影の失敗を報告",
+        "description": "ビルドを failed に確定し、ジョブを完了にする（自動リトライしない）。再送は冪等。",
+        "operationId": "fail_job",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "description": "ジョブ ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerFailJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "記録しました"
+          },
+          "400": {
+            "description": "入力が不正です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "runner トークンが無効です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "リースを失っています",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/runner/jobs/{task_id}/heartbeat": {
+      "post": {
+        "tags": [
+          "Runner Protocol"
+        ],
+        "summary": "ジョブのリースを延長",
+        "operationId": "heartbeat",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "description": "ジョブ ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerHeartbeatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "延長しました"
+          },
+          "401": {
+            "description": "runner トークンが無効です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "リースを失っています",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/runner/jobs/{task_id}/logs": {
+      "post": {
+        "tags": [
+          "Runner Protocol"
+        ],
+        "summary": "ビルドログを追記",
+        "operationId": "append_logs",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "description": "ジョブ ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerAppendLogsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "追記しました"
+          },
+          "400": {
+            "description": "ログが不正です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "runner トークンが無効です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "リースを失っています",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/runner/jobs/{task_id}/reuse": {
+      "post": {
+        "tags": [
+          "Runner Protocol"
+        ],
+        "summary": "baseline のスクリーンショットを流用",
+        "description": "ビルドに固定された baseline の同名スクリーンショットをサーバー側で複製する。baseline の PNG は runner へ送らない。",
+        "operationId": "reuse_screenshot",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "description": "ジョブ ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerReuseScreenshotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "流用しました",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreenshotResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "流用元がありません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "runner トークンが無効です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "リースを失っています",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/runner/jobs/{task_id}/screenshots": {
+      "post": {
+        "tags": [
+          "Runner Protocol"
+        ],
+        "summary": "撮影したスクリーンショットを保存",
+        "description": "multipart で `worker_id`・`name`・`metadata`（JSON）・`file`（PNG）を送る。同名・同内容の再送は冪等に成功する。リースを失っていれば保存した PNG を消して 409。",
+        "operationId": "upload_screenshot",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "description": "ジョブ ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "保存しました",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreenshotResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が不正です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "runner トークンが無効です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "リースを失っているか、同名の別画像があります",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/runner/jobs/{task_id}/storybook": {
+      "get": {
+        "tags": [
+          "Runner Protocol"
+        ],
+        "summary": "ジョブの Storybook バンドルを取得",
+        "operationId": "download_storybook",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "description": "ジョブ ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "worker_id",
+            "in": "query",
+            "description": "`/register` が返した worker_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Storybook の zip",
+            "content": {
+              "application/zip": {}
+            }
+          },
+          "401": {
+            "description": "runner トークンが無効です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "リースを失っています",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/runner/poll": {
+      "post": {
+        "tags": [
+          "Runner Protocol"
+        ],
+        "summary": "次のレンダリングジョブを取得",
+        "description": "ジョブが無ければ 204。テナント専属 runner は自テナントのビルドだけを受け取る。",
+        "operationId": "poll",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerPollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "claim したジョブ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimedRenderJobResponse"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "待ちジョブがありません"
+          },
+          "401": {
+            "description": "runner トークンが無効です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "worker_id がこの runner のものではありません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/runner/register": {
+      "post": {
+        "tags": [
+          "Runner Protocol"
+        ],
+        "summary": "runner のセッションを登録",
+        "description": "プロセスごとに呼ぶ。以後のジョブ操作は返した `worker_id` で行う。",
+        "operationId": "register",
+        "responses": {
+          "200": {
+            "description": "登録したセッション",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterRunnerSessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "runner トークンが無効です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/runners": {
+      "get": {
+        "tags": [
+          "Runners"
+        ],
+        "summary": "サービス共有 runner の一覧",
+        "description": "`ADMIN_USERNAMES` に含まれるサービス管理者のセッションだけが使える。",
+        "operationId": "list_service_runners",
+        "responses": {
+          "200": {
+            "description": "runner 一覧",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ログインまたはセッションが必要です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "この操作は許可されていません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "サーバー側で問題が発生しました。時間をおいて再度お試しください",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Runners"
+        ],
+        "summary": "サービス共有 runner を追加",
+        "description": "全テナントのビルドを処理する runner を登録する。平文トークンはこの応答でのみ返す。",
+        "operationId": "create_service_runner",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRunnerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "追加した runner とトークン",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateRunnerResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "名前が不正です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ログインまたはセッションが必要です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "この操作は許可されていません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "サーバー側で問題が発生しました。時間をおいて再度お試しください",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runners/{runner_id}": {
+      "delete": {
+        "tags": [
+          "Runners"
+        ],
+        "summary": "サービス共有 runner を失効",
+        "description": "トークンを即座に無効にし、その runner が処理中のジョブをキューへ戻す。",
+        "operationId": "revoke_service_runner",
+        "parameters": [
+          {
+            "name": "runner_id",
+            "in": "path",
+            "description": "runner ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "失効しました"
+          },
+          "401": {
+            "description": "ログインまたはセッションが必要です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "この操作は許可されていません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "リソースが見つかりません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "サーバー側で問題が発生しました。時間をおいて再度お試しください",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/screenshots/{screenshot_id}/content": {
       "get": {
         "tags": [
@@ -6204,6 +7060,368 @@
         }
       }
     },
+    "/v1/tenants/{tenant_id}/runners": {
+      "get": {
+        "tags": [
+          "Runners"
+        ],
+        "summary": "テナント専属 runner の一覧",
+        "operationId": "list_tenant_runners",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "テナントID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "runner 一覧",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ログインまたはセッションが必要です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "この操作は許可されていません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "リソースが見つかりません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "サーバー側で問題が発生しました。時間をおいて再度お試しください",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Runners"
+        ],
+        "summary": "テナント専属 runner を追加",
+        "description": "admin 以上が必要。このテナントのビルドだけを処理する。平文トークンはこの応答でのみ返す。",
+        "operationId": "create_tenant_runner",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "テナントID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRunnerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "追加した runner とトークン",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateRunnerResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "名前が不正です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "ログインまたはセッションが必要です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "この操作は許可されていません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "リソースが見つかりません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "サーバー側で問題が発生しました。時間をおいて再度お試しください",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenant_id}/runners/{runner_id}": {
+      "delete": {
+        "tags": [
+          "Runners"
+        ],
+        "summary": "テナント専属 runner を失効",
+        "description": "admin 以上が必要。トークンを即座に無効にし、処理中のジョブをキューへ戻す。",
+        "operationId": "revoke_tenant_runner",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "description": "テナントID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "runner_id",
+            "in": "path",
+            "description": "runner ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "失効しました"
+          },
+          "401": {
+            "description": "ログインまたはセッションが必要です",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "この操作は許可されていません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "リソースが見つかりません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "サーバー側で問題が発生しました。時間をおいて再度お試しください",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "API 共通のエラー応答ボディ。",
+                  "required": [
+                    "message"
+                  ],
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "example": "internal-error"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/users/me": {
       "get": {
         "tags": [
@@ -6665,6 +7883,13 @@
             "type": "integer",
             "format": "int32"
           },
+          "claimed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "レンダリングを claim した runner 名（storybook モードのみ）。"
+          },
           "commit_message": {
             "type": [
               "string",
@@ -6806,6 +8031,58 @@
             "type": "string",
             "format": "uuid",
             "description": "この installation を紐付けるテナント。admin 以上であることが必要。"
+          }
+        }
+      },
+      "ClaimedRenderJobResponse": {
+        "type": "object",
+        "description": "`/poll` が返す、claim したレンダリングジョブ。",
+        "required": [
+          "task_id",
+          "build_id",
+          "baseline_names",
+          "viewport_width",
+          "viewport_height",
+          "emulate_reduced_motion"
+        ],
+        "properties": {
+          "baseline_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "流用できる baseline のスクリーンショット名（PNG 本体は送らない）。"
+          },
+          "build_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "emulate_reduced_motion": {
+            "type": "boolean"
+          },
+          "only_story_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "撮影が必要な story ID。`null` なら全 story を撮影する。"
+          },
+          "task_id": {
+            "type": "string",
+            "description": "`apalis.jobs.id`。以後のジョブ操作の URL に使う。"
+          },
+          "viewport_height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "viewport_width": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -7043,6 +8320,34 @@
           "slug": {
             "type": "string",
             "description": "小文字英数とハイフンのみ。テナント内で一意。"
+          }
+        }
+      },
+      "CreateRunnerRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateRunnerResponse": {
+        "type": "object",
+        "description": "runner 作成時のレスポンス。平文トークンはこの応答でのみ返す。",
+        "required": [
+          "runner",
+          "token"
+        ],
+        "properties": {
+          "runner": {
+            "$ref": "#/components/schemas/RunnerResponse"
+          },
+          "token": {
+            "type": "string",
+            "description": "`rnr_` で始まる平文トークン。以後は取得できない。"
           }
         }
       },
@@ -7305,7 +8610,8 @@
         "required": [
           "id",
           "username",
-          "display_name"
+          "display_name",
+          "is_service_admin"
         ],
         "properties": {
           "avatar_url": {
@@ -7327,6 +8633,10 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "is_service_admin": {
+            "type": "boolean",
+            "description": "`ADMIN_USERNAMES` に含まれるサービス管理者か（サービス共有 runner を管理できる）。"
           },
           "language": {
             "oneOf": [
@@ -7495,9 +8805,19 @@
         "required": [
           "queue",
           "live_workers",
-          "waiting_jobs"
+          "waiting_jobs",
+          "running_jobs",
+          "recent_worker_starts",
+          "alerts"
         ],
         "properties": {
+          "alerts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "検知した異常（`no_live_workers` / `oldest_wait_exceeded` / `restart_loop`）。"
+          },
           "live_workers": {
             "type": "integer",
             "format": "int64",
@@ -7525,10 +8845,20 @@
             "type": "string",
             "description": "キュー名（= `apalis.workers.worker_type`）。"
           },
+          "recent_worker_starts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "直近 10 分に起動したワーカー数（再起動ループの目安）。"
+          },
+          "running_jobs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "実行中のジョブ数。"
+          },
           "waiting_jobs": {
             "type": "integer",
             "format": "int64",
-            "description": "一度も取得されていない待ちジョブ数。"
+            "description": "取得を待っているジョブ数（孤児回収で戻ったものと再試行待ちを含む）。"
           }
         }
       },
@@ -7544,6 +8874,41 @@
             "items": {
               "$ref": "#/components/schemas/QueueHealthResponse"
             }
+          }
+        }
+      },
+      "RegisterRunnerSessionResponse": {
+        "type": "object",
+        "description": "`/v1/runner/register` の応答。以後のジョブ操作はこの `worker_id` で行う。",
+        "required": [
+          "worker_id",
+          "runner_id",
+          "runner_name",
+          "heartbeat_interval_secs"
+        ],
+        "properties": {
+          "heartbeat_interval_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`/heartbeat` を送る間隔（秒）。",
+            "minimum": 0
+          },
+          "runner_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "runner_name": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "worker_id": {
+            "type": "string"
           }
         }
       },
@@ -7574,6 +8939,195 @@
           "approved",
           "rejected"
         ]
+      },
+      "RunnerAppendLogsRequest": {
+        "type": "object",
+        "required": [
+          "worker_id",
+          "lines"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunnerLogLineRequest"
+            }
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        }
+      },
+      "RunnerCompleteJobRequest": {
+        "type": "object",
+        "required": [
+          "worker_id"
+        ],
+        "properties": {
+          "worker_id": {
+            "type": "string"
+          }
+        }
+      },
+      "RunnerFailJobRequest": {
+        "type": "object",
+        "required": [
+          "worker_id",
+          "message",
+          "failure_origin",
+          "failure_code"
+        ],
+        "properties": {
+          "failure_code": {
+            "type": "string",
+            "description": "`render_timeout` などの機械可読な詳細コード（英小文字と `_` のみ）。"
+          },
+          "failure_origin": {
+            "$ref": "#/components/schemas/BuildFailureOrigin"
+          },
+          "message": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        }
+      },
+      "RunnerHeartbeatRequest": {
+        "type": "object",
+        "required": [
+          "worker_id"
+        ],
+        "properties": {
+          "worker_id": {
+            "type": "string"
+          }
+        }
+      },
+      "RunnerListResponse": {
+        "type": "object",
+        "required": [
+          "runners"
+        ],
+        "properties": {
+          "runners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunnerResponse"
+            }
+          }
+        }
+      },
+      "RunnerLogLevel": {
+        "type": "string",
+        "enum": [
+          "info",
+          "warn",
+          "error"
+        ]
+      },
+      "RunnerLogLineRequest": {
+        "type": "object",
+        "required": [
+          "level",
+          "message"
+        ],
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/RunnerLogLevel"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "RunnerPollRequest": {
+        "type": "object",
+        "required": [
+          "worker_id"
+        ],
+        "properties": {
+          "worker_id": {
+            "type": "string"
+          }
+        }
+      },
+      "RunnerResponse": {
+        "type": "object",
+        "description": "外部 runner のメタデータ（トークンの平文・ハッシュは含まない）。",
+        "required": [
+          "id",
+          "name",
+          "token_last_four",
+          "revoked",
+          "online",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean",
+            "description": "最終心拍がハートビート閾値以内か（DB の時刻で判定）。"
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "tenant_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "`null` はサービス全体で共有する runner、値があればそのテナント専属。"
+          },
+          "token_last_four": {
+            "type": "string"
+          }
+        }
+      },
+      "RunnerReuseScreenshotRequest": {
+        "type": "object",
+        "required": [
+          "worker_id",
+          "name",
+          "metadata"
+        ],
+        "properties": {
+          "metadata": {
+            "description": "保存するスクリーンショットの metadata（`story_id` / `title` / `reused`）。"
+          },
+          "name": {
+            "type": "string",
+            "description": "流用する baseline のスクリーンショット名。"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        }
       },
       "Scope": {
         "type": "string",
@@ -7969,6 +9523,14 @@
     {
       "name": "CI",
       "description": "CI クライアント向け"
+    },
+    {
+      "name": "Runners",
+      "description": "外部 runner の登録と失効（サービス共有 / テナント専属）"
+    },
+    {
+      "name": "Runner Protocol",
+      "description": "外部 runner 向け（`Bearer rnr_...` 専用）"
     },
     {
       "name": "GitHub",
