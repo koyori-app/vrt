@@ -304,6 +304,9 @@ pub async fn poll(
 ) -> Result<Response, AppError> {
     let claimed = job::runner_protocol::claim_next_for_runner(
         &state.db,
+        &state.storage,
+        &state.github_status_storage,
+        state.settings.storage_min_retention_days,
         &render_queue(&state),
         &state.compare_build_storage,
         &auth.runner,

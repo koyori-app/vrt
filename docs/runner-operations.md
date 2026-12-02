@@ -129,6 +129,7 @@ docker run -d --name vrt-runner --restart unless-stopped --stop-timeout 3600 \
 | `restart_loop` | runner のログの最後の行 | `stopped unexpectedly` / `heartbeats went stale` は DB への接続断。DB の状態を確認する。外部 runner の `401` は失効、`could not reach the API` は API への経路 |
 | `oldest_wait_exceeded` だけ | `running_jobs` と `live_workers` | `running_jobs == live_workers` なら混雑。replica を増やす |
 | ビルドが `failed`（`render_timeout`） | ビルドログ | 上限の見直し（上の表）か story の見直し |
+| ビルドが `failed`（`render_attempts_exhausted`） | runner のログの `lost contact with the API` | 撮影中の通信断（接続失敗・タイムアウト・5xx）で、同じジョブが `max_attempts`（既定 25）回戻された。API とストレージのログで、そのビルドだけ 5xx になる原因を確認し、直してから再実行する |
 | ビルドが `failed`（`chromium_launch` / `browser_protocol`） | runner のログ | Chromium の起動失敗。イメージと `CHROMIUM_PATH` を確認する |
 
 Dokploy で見るログは、runner の `vrt-runner ready`（起動）、`render build job failed`（失敗の分類）、`shutting down; waiting for in-flight jobs`（停止要求）、worker の `stopped unexpectedly`（異常終了）である。

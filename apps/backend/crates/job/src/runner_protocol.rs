@@ -138,6 +138,8 @@ struct JobRow {
     status: String,
     lock_by: Option<String>,
     job: Vec<u8>,
+    attempts: i32,
+    max_attempts: i32,
 }
 
 fn decode_job(row: &JobRow) -> Result<RenderBuildJob, AppError> {
@@ -171,9 +173,11 @@ async fn load_lease<C: ConnectionTrait>(
         return Err(lease_lost());
     }
     let sql = if lock {
-        "SELECT id, status, lock_by, job FROM apalis.jobs WHERE id = $1 AND job_type = $2 FOR UPDATE"
+        "SELECT id, status, lock_by, job, attempts, max_attempts FROM apalis.jobs \
+         WHERE id = $1 AND job_type = $2 FOR UPDATE"
     } else {
-        "SELECT id, status, lock_by, job FROM apalis.jobs WHERE id = $1 AND job_type = $2"
+        "SELECT id, status, lock_by, job, attempts, max_attempts FROM apalis.jobs \
+         WHERE id = $1 AND job_type = $2"
     };
     let row = JobRow::find_by_statement(stmt(sql, vec![task_id.into(), queue.into()]))
         .one(db)
@@ -257,8 +261,12 @@ async fn mark_job_done<C: ConnectionTrait>(
 /// テナント専属 runner は自テナントのビルドだけを、サービス共有 runner は全テナントの
 /// ビルドを取る。内部 runner と同じ行を `FOR UPDATE OF j SKIP LOCKED` で取り合うので、
 /// 1 つのジョブを複数の runner が同時に持つことはない。
+#[allow(clippy::too_many_arguments)]
 pub async fn claim_next_for_runner(
     db: &DatabaseConnection,
+    storage: &Arc<dyn service::storage::StorageBackend>,
+    github_status_storage: &GithubStatusStorage,
+    storage_min_retention_days: u32,
     queue: &str,
     compare_build_storage: &CompareBuildStorage,
     runner: &render_runners::Model,
@@ -267,10 +275,12 @@ pub async fn claim_next_for_runner(
     let worker_id = request.worker_id.as_str();
     touch_worker(db, runner, worker_id).await?;
     // runner は手が空いたときにしか /poll しないので、このセッションがまだ掴んでいる
-    // ジョブは応答を受け取れなかった取りこぼしである。心拍は生きていて孤児回収に
-    // 掛からないため、ここで `Pending` へ戻す（下の claim で取り直せる）。
+    // ジョブは応答を受け取れなかった取りこぼしか、通信断で打ち切った撮影である。
+    // 心拍は生きていて孤児回収に掛からないため、ここで `Pending` へ戻す（下の claim で
+    // 取り直せる）。毎回失敗するジョブが撮り直し続けないよう、回数は数える。
     db.execute_raw(stmt(
-        "UPDATE apalis.jobs SET status = 'Pending', lock_by = NULL, lock_at = NULL \
+        "UPDATE apalis.jobs SET status = 'Pending', lock_by = NULL, lock_at = NULL, \
+             attempts = attempts + 1 \
          WHERE lock_by = $1 AND status IN ('Running', 'Queued')",
         vec![worker_id.into()],
     ))
@@ -282,7 +292,8 @@ pub async fn claim_next_for_runner(
         let txn = db.begin().await?;
         let (sql, values): (&str, Vec<sea_orm::Value>) = match runner.tenant_id {
             Some(tenant_id) => (
-                "SELECT j.id, j.status, j.lock_by, j.job FROM apalis.jobs j \
+                "SELECT j.id, j.status, j.lock_by, j.job, j.attempts, j.max_attempts \
+                 FROM apalis.jobs j \
                  JOIN builds b ON b.id = (convert_from(j.job, 'UTF8')::jsonb ->> 'build_id')::uuid \
                  JOIN projects p ON p.id = b.project_id \
                  WHERE j.job_type = $1 \
@@ -292,7 +303,8 @@ pub async fn claim_next_for_runner(
                 vec![queue.into(), tenant_id.into()],
             ),
             None => (
-                "SELECT j.id, j.status, j.lock_by, j.job FROM apalis.jobs j \
+                "SELECT j.id, j.status, j.lock_by, j.job, j.attempts, j.max_attempts \
+                 FROM apalis.jobs j \
                  WHERE j.job_type = $1 \
                    AND (j.status = 'Pending' OR (j.status = 'Failed' AND j.attempts < j.max_attempts)) \
                    AND j.run_at <= NOW() \
@@ -351,6 +363,33 @@ pub async fn claim_next_for_runner(
                 continue;
             }
         };
+        // 取りこぼし・通信断・孤児回収で戻され続けたジョブは、撮り直さず失敗で終える。
+        if row.attempts >= row.max_attempts {
+            crate::render_build::mark_render_failed(
+                &txn,
+                build.id,
+                &format!(
+                    "the render job was handed out {} times without finishing \
+                     (the runner kept losing contact with the API)",
+                    row.attempts
+                ),
+                BuildFailureOrigin::Vrt,
+                "render_attempts_exhausted",
+            )
+            .await
+            .map_err(AppError::Internal)?;
+            mark_job_done(&txn, &row.id, worker_id).await?;
+            txn.commit().await?;
+            crate::render_build::after_render_failure(
+                db,
+                storage,
+                github_status_storage,
+                storage_min_retention_days,
+                build.id,
+            )
+            .await;
+            continue;
+        }
 
         crate::render_build::record_claim(&txn, build.id, &runner.name)
             .await
@@ -1055,12 +1094,15 @@ pub async fn run_http_runner(
             }
         };
 
-        match claimed {
+        let wait = match claimed {
             Some(job) => {
                 tracing::info!(build_id = %job.build_id, task_id = %job.task_id, "claimed render job");
                 // SIGTERM を受けても処理中の 1 件は最後まで送る。
                 match run_claimed_job(&config, &client, &session.worker_id, job).await {
-                    Ok(()) => failures = 0,
+                    Ok(()) => {
+                        failures = 0;
+                        false
+                    }
                     Err(error)
                         if matches!(
                             client_error(&error),
@@ -1072,17 +1114,20 @@ pub async fn run_http_runner(
                         if failures >= config.max_consecutive_failures {
                             return Err(error.context("runner could not reach the API repeatedly"));
                         }
+                        // 待たずに取り直すと、一瞬の不調で上限まで使い切る。
+                        true
                     }
                     Err(error) => return Err(error),
                 }
             }
-            None => {
-                tokio::select! {
-                    () = tokio::time::sleep(config.poll_interval) => {}
-                    changed = shutdown.changed() => {
-                        if changed.is_err() {
-                            return Ok(());
-                        }
+            None => true,
+        };
+        if wait {
+            tokio::select! {
+                () = tokio::time::sleep(config.poll_interval) => {}
+                changed = shutdown.changed() => {
+                    if changed.is_err() {
+                        return Ok(());
                     }
                 }
             }

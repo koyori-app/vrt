@@ -1365,6 +1365,40 @@ async fn a_claim_whose_poll_response_was_lost_is_handed_out_again() {
     );
 }
 
+/// 戻されるたびに回数を数え、`max_attempts` に達したジョブは撮り直さずビルドを
+/// `failed` にする（毎回 5xx になるビルドがキューの先頭に居座らない）。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_released_too_many_times_fails_the_build() {
+    let fx = external_only().await;
+    let tenant_path = format!("/v1/tenants/{}/runners", fx.project.tenant_id);
+    let (_, token, _) = create_runner(&fx.app, &tenant_path, "flaky").await;
+    let build_id = fx.queue_build("exh001", bundle_zip("#ff0000", 0)).await;
+    let task_id = fx.render_job(build_id).await.id;
+    exec(
+        &fx.app,
+        "UPDATE apalis.jobs SET max_attempts = 2 WHERE id = $1",
+        vec![task_id.into()],
+    )
+    .await;
+
+    let client = runner_client(&fx.app, &token);
+    let session = client.register().await.unwrap();
+    assert!(client.poll(&session.worker_id).await.unwrap().is_some());
+    assert!(
+        client.poll(&session.worker_id).await.unwrap().is_some(),
+        "one release is still within max_attempts"
+    );
+    assert!(client.poll(&session.worker_id).await.unwrap().is_none());
+
+    let build = fx.build(build_id).await;
+    assert_eq!(build.status, entity::builds::BuildStatus::Failed);
+    assert_eq!(
+        build.failure_code.as_deref(),
+        Some("render_attempts_exhausted")
+    );
+    assert_eq!(fx.render_job(build_id).await.status, "Done");
+}
+
 /// 消えたビルドのジョブは片付け、共有 runner の `/poll` を塞がない。
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_runner_skips_jobs_of_deleted_builds() {
@@ -1562,6 +1596,35 @@ async fn a_transient_api_error_does_not_fail_the_build() {
         fail_reports_from(&server, Duration::from_secs(60), Duration::from_millis(800)).await;
     assert!(fails.is_empty(), "{fails:?}");
     assert!(polls >= 2, "the runner keeps polling ({polls})");
+}
+
+/// 撮影中の通信断のあとも `poll_interval` を待ってから取り直す。待たないと、
+/// サーバーが同じジョブを渡し続ける間に一瞬で連続失敗の上限に達して落ちる。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_waits_before_retrying_a_job_it_lost_contact_on() {
+    use wiremock::matchers::{method, path};
+
+    let server = fake_runner_api(wiremock::ResponseTemplate::new(502)).await;
+    // 実サーバーと同じく、戻されたジョブを毎回の /poll で渡し直す。
+    wiremock::Mock::given(method("POST"))
+        .and(path("/v1/runner/poll"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+            "task_id": "task-1",
+            "build_id": Uuid::new_v4(),
+            "only_story_ids": null,
+            "baseline_names": [],
+            "viewport_width": 320,
+            "viewport_height": 240,
+            "emulate_reduced_motion": false,
+        })))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    // fail_reports_from は runner が正常に止まることも確かめる（上限で落ちたら panic）。
+    let (fails, polls) =
+        fail_reports_from(&server, Duration::from_secs(60), Duration::from_millis(500)).await;
+    assert!(fails.is_empty(), "{fails:?}");
+    assert!((2..=7).contains(&polls), "polls are paced ({polls})");
 }
 
 /// ビルド全体の上限はバンドルの取得も含めて claim から数える。
