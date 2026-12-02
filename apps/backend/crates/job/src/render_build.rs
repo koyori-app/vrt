@@ -880,7 +880,12 @@ async fn persist_story_result<S: RenderSink>(
 
             sink.store_screenshot(screenshot_name, png, metadata)
                 .await
-                .map_err(|e| anyhow::anyhow!("store screenshot for story `{story_id}`: {e}"))?;
+                // 利用者に見せるのは `Display` なので、原因も文に含める。元の型は連鎖に残す
+                // （外部 runner が通信の失敗を見分ける）。
+                .map_err(|e| {
+                    let message = format!("store screenshot for story `{story_id}`: {e}");
+                    e.context(message)
+                })?;
             tallies.rendered += 1;
             sink.log(
                 LogLevel::Info,
@@ -903,7 +908,8 @@ async fn persist_story_result<S: RenderSink>(
             sink.reuse_screenshot(screenshot_name, metadata)
                 .await
                 .map_err(|e| {
-                    anyhow::anyhow!("store reused screenshot for story `{story_id}`: {e}")
+                    let message = format!("store reused screenshot for story `{story_id}`: {e}");
+                    e.context(message)
                 })?;
             tallies.reused += 1;
             sink.log(

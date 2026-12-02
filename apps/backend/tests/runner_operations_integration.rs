@@ -1598,6 +1598,81 @@ async fn a_transient_api_error_does_not_fail_the_build() {
     assert!(polls >= 2, "the runner keeps polling ({polls})");
 }
 
+/// スクリーンショットの保存・流用の API が 502 を返しても `/fail` を送らず、取り直す。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transient_error_while_storing_screenshots_does_not_fail_the_build() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+
+    let Some(chromium) = service::render::discover_chromium() else {
+        eprintln!("SKIP storing screenshots over a failing API: no chromium found.");
+        return;
+    };
+    for (endpoint, only_story_ids) in [("screenshots", Value::Null), ("reuse", json!([]))] {
+        let server =
+            fake_runner_api(ResponseTemplate::new(200).set_body_bytes(bundle_zip("#ff0000", 0)))
+                .await;
+        // 実サーバーと同じく、戻されたジョブを毎回の /poll で渡し直す。
+        Mock::given(method("POST"))
+            .and(path("/v1/runner/poll"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "task_id": "task-1",
+                "build_id": Uuid::new_v4(),
+                "only_story_ids": only_story_ids,
+                "baseline_names": ["Demo/Box/Red", "Demo/Box/Blue"],
+                "viewport_width": 320,
+                "viewport_height": 240,
+                "emulate_reduced_motion": false,
+            })))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let endpoint_path = format!("/v1/runner/jobs/task-1/{endpoint}");
+        Mock::given(method("POST"))
+            .and(path(endpoint_path.clone()))
+            .respond_with(ResponseTemplate::new(502))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+
+        let mut config =
+            job::runner_protocol::HttpRunnerConfig::new(&server.uri(), "rnr_fake", &chromium);
+        config.poll_interval = Duration::from_millis(100);
+        let (stop, rx) = watch::channel(false);
+        let runner = tokio::spawn(job::runner_protocol::run_http_runner(config, rx));
+
+        let count = |requests: &[wiremock::Request], path: &str| {
+            requests.iter().filter(|r| r.url.path() == path).count()
+        };
+        // ジョブは 1 件ずつ処理するので、2 回目の /poll は最初のジョブを終えた後になる。
+        tokio::time::timeout(POLL_TIMEOUT, async {
+            while count(
+                &server.received_requests().await.unwrap(),
+                "/v1/runner/poll",
+            ) < 2
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the runner polls again");
+        let _ = stop.send(true);
+        tokio::time::timeout(POLL_TIMEOUT, runner)
+            .await
+            .expect("the runner stops")
+            .unwrap()
+            .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        assert!(count(&requests, &endpoint_path) >= 1, "{endpoint}");
+        assert_eq!(
+            count(&requests, "/v1/runner/jobs/task-1/fail"),
+            0,
+            "{endpoint}"
+        );
+    }
+}
+
 /// 撮影中の通信断のあとも `poll_interval` を待ってから取り直す。待たないと、
 /// サーバーが同じジョブを渡し続ける間に一瞬で連続失敗の上限に達して落ちる。
 #[tokio::test(flavor = "multi_thread")]
