@@ -325,6 +325,12 @@ export const ja: Resources = {
     noBaseline: "ベースラインなし",
     approve: "承認",
     reject: "却下",
+    expand: "拡大表示",
+    collapse: "拡大表示を閉じる",
+    actualSize: "等倍",
+    fitWidth: "幅に合わせる",
+    previous: "前の比較",
+    next: "次の比較",
   },
   buildStatus: {
     pending: "待機中",

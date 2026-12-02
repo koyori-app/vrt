@@ -325,6 +325,12 @@ export const en = {
     noBaseline: "No baseline",
     approve: "Approve",
     reject: "Reject",
+    expand: "Expand",
+    collapse: "Close expanded view",
+    actualSize: "Actual size",
+    fitWidth: "Fit to width",
+    previous: "Previous comparison",
+    next: "Next comparison",
   },
   buildStatus: {
     pending: "Pending",
