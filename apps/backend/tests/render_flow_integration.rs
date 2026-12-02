@@ -2278,31 +2278,39 @@ async fn a_build_over_the_render_timeout_fails_once_without_auto_retry() {
         logs.iter().map(|l| &l.message).collect::<Vec<_>>()
     );
 
-    // ジョブは完了扱い（apalis の自動リトライに回さない）。
+    // ジョブは完了扱い（apalis の自動リトライに回さない）。ビルドの `failed` 化の後に
+    // apalis が ack するので、ack を少し待つ。
     use sea_orm::{ConnectionTrait, DbBackend, Statement};
-    let row = fx
-        .app
-        .state
-        .db
-        .query_one_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT status, attempts FROM apalis.jobs \
-             WHERE job_type = $1 AND convert_from(job, 'UTF8')::jsonb ->> 'build_id' = $2",
-            vec![
-                fx.app
-                    .state
-                    .render_build_storage
-                    .config()
-                    .queue()
-                    .to_string()
-                    .into(),
-                build_id.to_string().into(),
-            ],
-        ))
-        .await
-        .unwrap()
-        .expect("render job row");
-    let status: String = row.try_get("", "status").unwrap();
+    let ack_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        let row = fx
+            .app
+            .state
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT status, attempts FROM apalis.jobs \
+                 WHERE job_type = $1 AND convert_from(job, 'UTF8')::jsonb ->> 'build_id' = $2",
+                vec![
+                    fx.app
+                        .state
+                        .render_build_storage
+                        .config()
+                        .queue()
+                        .to_string()
+                        .into(),
+                    build_id.to_string().into(),
+                ],
+            ))
+            .await
+            .unwrap()
+            .expect("render job row");
+        let status: String = row.try_get("", "status").unwrap();
+        if status != "Running" || std::time::Instant::now() >= ack_deadline {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
     assert_eq!(
         status, "Done",
         "a timed-out build is not retried automatically"
