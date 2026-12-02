@@ -1335,3 +1335,246 @@ async fn internal_shared_and_tenant_runners_share_one_queue() {
     let _ = stop_shared.send(true);
     shared_runner.await.unwrap().unwrap();
 }
+
+// ── 取りこぼし・競合・通信断 ─────────────────────────────────────────────
+
+/// `/poll` の応答を受け取れなかったジョブは、同じセッションの次の `/poll` で取り直せる
+/// （心拍が生きていて孤児回収に掛からないため、放っておくと `Running` のまま止まる）。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_whose_poll_response_was_lost_is_handed_out_again() {
+    let fx = external_only().await;
+    let tenant_path = format!("/v1/tenants/{}/runners", fx.project.tenant_id);
+    let (_, token, _) = create_runner(&fx.app, &tenant_path, "lossy").await;
+    let build_id = fx.queue_build("lost001", bundle_zip("#ff0000", 0)).await;
+
+    let client = runner_client(&fx.app, &token);
+    let session = client.register().await.unwrap();
+    let lost = client.poll(&session.worker_id).await.unwrap().expect("job");
+    assert_eq!(fx.render_job(build_id).await.status, "Running");
+
+    let again = client
+        .poll(&session.worker_id)
+        .await
+        .unwrap()
+        .expect("the lost claim is handed out again");
+    assert_eq!(again.task_id, lost.task_id);
+    let job = fx.render_job(build_id).await;
+    assert_eq!(
+        (job.status.as_str(), job.lock_by.as_deref()),
+        ("Running", Some(session.worker_id.as_str()))
+    );
+}
+
+/// 消えたビルドのジョブは片付け、共有 runner の `/poll` を塞がない。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_runner_skips_jobs_of_deleted_builds() {
+    let _shared = SHARED_RUNNERS.lock().await;
+    let fx = external_only().await;
+    let (_, token, _) = create_runner(&fx.app, "/v1/runners", "sweeper").await;
+    let deleted = fx.queue_build("gone001", bundle_zip("#ff0000", 0)).await;
+    let task_id = fx.render_job(deleted).await.id;
+    exec(
+        &fx.app,
+        "DELETE FROM builds WHERE id = $1",
+        vec![deleted.into()],
+    )
+    .await;
+    let kept = fx.queue_build("gone002", bundle_zip("#00ffff", 0)).await;
+
+    let client = runner_client(&fx.app, &token);
+    let session = client.register().await.unwrap();
+    let job = client
+        .poll(&session.worker_id)
+        .await
+        .unwrap()
+        .expect("the next job is claimed");
+    assert_eq!(job.build_id, kept);
+    let status: String = fx
+        .app
+        .state
+        .db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT status FROM apalis.jobs WHERE id = $1",
+            vec![task_id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "status")
+        .unwrap();
+    assert_eq!(status, "Done");
+}
+
+/// `/fail` のリース検証と `failed` 化の間に孤児回収・再 claim が割り込んでも、
+/// 新しい runner のビルドは壊れない（ジョブ行のロック下で検証する）。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_fail_racing_a_reclaim_leaves_the_new_lease_alone() {
+    use job::runner_protocol::RunnerClientError;
+    use sea_orm::TransactionTrait;
+
+    let fx = external_only().await;
+    let tenant_path = format!("/v1/tenants/{}/runners", fx.project.tenant_id);
+    let (_, token, _) = create_runner(&fx.app, &tenant_path, "racer").await;
+    let build_id = fx.queue_build("race001", bundle_zip("#ff0000", 0)).await;
+    let client = runner_client(&fx.app, &token);
+    let zombie = client.register().await.unwrap();
+    let job = client.poll(&zombie.worker_id).await.unwrap().expect("job");
+    let live = client.register().await.unwrap();
+
+    // 孤児回収→再 claim と同じ書き換えを、ジョブ行を掴んだまま行う。
+    let txn = fx.app.state.db.begin().await.unwrap();
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT id FROM apalis.jobs WHERE id = $1 FOR UPDATE",
+        vec![job.task_id.clone().into()],
+    ))
+    .await
+    .unwrap();
+    let late_fail = tokio::spawn({
+        let client = client.clone();
+        let worker_id = zombie.worker_id.clone();
+        let task_id = job.task_id.clone();
+        async move {
+            client
+                .fail(
+                    &worker_id,
+                    &task_id,
+                    "late".into(),
+                    entity::builds::BuildFailureOrigin::Vrt,
+                    "render_internal",
+                )
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE apalis.jobs SET lock_by = $2 WHERE id = $1",
+        vec![job.task_id.clone().into(), live.worker_id.clone().into()],
+    ))
+    .await
+    .unwrap();
+    txn.commit().await.unwrap();
+
+    assert!(matches!(
+        late_fail.await.unwrap(),
+        Err(RunnerClientError::LeaseLost)
+    ));
+    let build = fx.build(build_id).await;
+    assert_eq!(build.status, entity::builds::BuildStatus::Rendering);
+    assert!(
+        !fx.logs(build_id)
+            .await
+            .iter()
+            .any(|line| line.contains("late")),
+        "the zombie's failure must not be recorded"
+    );
+}
+
+/// 1 件のジョブだけを渡す偽の API（wiremock）。`storybook` が `/storybook` の応答。
+async fn fake_runner_api(storybook: wiremock::ResponseTemplate) -> wiremock::MockServer {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/runner/register"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "worker_id": "http-runner:fake",
+            "runner_id": Uuid::new_v4(),
+            "runner_name": "fake",
+            "tenant_id": null,
+            "heartbeat_interval_secs": 30,
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/runner/poll"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "task_id": "task-1",
+            "build_id": Uuid::new_v4(),
+            "only_story_ids": null,
+            "baseline_names": [],
+            "viewport_width": 320,
+            "viewport_height": 240,
+            "emulate_reduced_motion": false,
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/runner/poll"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/runner/jobs/task-1/storybook"))
+        .respond_with(storybook)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// 偽の API に runner を `run_for` だけ繋ぎ、送られた `/fail` の本文を返す。
+async fn fail_reports_from(
+    server: &wiremock::MockServer,
+    timeout: Duration,
+    run_for: Duration,
+) -> (Vec<Value>, usize) {
+    let mut config =
+        job::runner_protocol::HttpRunnerConfig::new(&server.uri(), "rnr_fake", "unused");
+    config.poll_interval = Duration::from_millis(100);
+    config.render_build_timeout = timeout;
+    let (stop, rx) = watch::channel(false);
+    let runner = tokio::spawn(job::runner_protocol::run_http_runner(config, rx));
+    tokio::time::sleep(run_for).await;
+    let _ = stop.send(true);
+    tokio::time::timeout(Duration::from_secs(10), runner)
+        .await
+        .expect("the runner stops")
+        .unwrap()
+        .unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    let fails = requests
+        .iter()
+        .filter(|r| r.url.path() == "/v1/runner/jobs/task-1/fail")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    let polls = requests
+        .iter()
+        .filter(|r| r.url.path() == "/v1/runner/poll")
+        .count();
+    (fails, polls)
+}
+
+/// API の一時的な不調（5xx・通信断）でビルドを `failed` に確定させない。
+/// `/fail` は送らず `/poll` に戻り、ジョブはサーバー側で `Pending` へ戻る。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transient_api_error_does_not_fail_the_build() {
+    let server = fake_runner_api(wiremock::ResponseTemplate::new(502)).await;
+    let (fails, polls) =
+        fail_reports_from(&server, Duration::from_secs(60), Duration::from_millis(800)).await;
+    assert!(fails.is_empty(), "{fails:?}");
+    assert!(polls >= 2, "the runner keeps polling ({polls})");
+}
+
+/// ビルド全体の上限はバンドルの取得も含めて claim から数える。
+#[tokio::test(flavor = "multi_thread")]
+async fn the_render_timeout_covers_the_bundle_download() {
+    let server = fake_runner_api(
+        wiremock::ResponseTemplate::new(200)
+            .set_body_bytes(b"not a zip".to_vec())
+            .set_delay(Duration::from_secs(3)),
+    )
+    .await;
+    let (fails, _) =
+        fail_reports_from(&server, Duration::from_secs(1), Duration::from_millis(2000)).await;
+    assert_eq!(fails.len(), 1, "{fails:?}");
+    assert_eq!(fails[0]["failure_code"], "render_timeout", "{fails:?}");
+}

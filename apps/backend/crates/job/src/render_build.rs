@@ -230,6 +230,26 @@ pub async fn record_render_failure(
     failure_origin: BuildFailureOrigin,
     failure_code: &str,
 ) -> Result<(), anyhow::Error> {
+    mark_render_failed(db, build_id, message, failure_origin, failure_code).await?;
+    after_render_failure(
+        db,
+        storage,
+        github_status_storage,
+        storage_min_retention_days,
+        build_id,
+    )
+    .await;
+    Ok(())
+}
+
+/// 失敗ログの 1 行とビルドの `failed` 化（外部 runner の `/fail` はリースと同じトランザクションで行う）。
+pub async fn mark_render_failed<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    build_id: Uuid,
+    message: &str,
+    failure_origin: BuildFailureOrigin,
+    failure_code: &str,
+) -> Result<(), anyhow::Error> {
     // 失敗理由を成果物のログにも 1 行残す（UI/CI から追える）。
     service::build_logs::append(
         db,
@@ -251,7 +271,17 @@ pub async fn record_render_failure(
     )
     .await
     .map_err(|e| anyhow::anyhow!("mark build {build_id} failed: {e}"))?;
+    Ok(())
+}
 
+/// `failed` 確定後の後始末（GitHub status の投入と保持数超過分の掃除。どちらもベストエフォート）。
+pub async fn after_render_failure(
+    db: &sea_orm::DatabaseConnection,
+    storage: &Arc<dyn service::storage::StorageBackend>,
+    github_status_storage: &crate::GithubStatusStorage,
+    storage_min_retention_days: u32,
+    build_id: Uuid,
+) {
     // レンダリング失敗もビルドの終端なので GitHub にステータスを返す。
     crate::github_status::enqueue_best_effort(github_status_storage, build_id).await;
 
@@ -265,7 +295,6 @@ pub async fn record_render_failure(
         )
         .await;
     }
-    Ok(())
 }
 
 /// 失敗の分類（外部 runner が `/fail` で送る値）。
@@ -318,6 +347,8 @@ async fn run(
         }
     };
 
+    // ビルド全体の上限はここ（claim）から数える。
+    let started_at = tokio::time::Instant::now();
     // どの runner が claim したかを残す（UI とログから追跡する）。
     if let Some(runner_name) = &state.runner_name {
         record_claim(db, build_id, runner_name).await?;
@@ -340,7 +371,12 @@ async fn run(
         .exec(db)
         .await?;
 
-    let bytes = service::render::download_bundle(&state.storage, &storybook_key).await?;
+    let bytes = tokio::time::timeout_at(
+        started_at + state.render_build_timeout,
+        service::render::download_bundle(&state.storage, &storybook_key),
+    )
+    .await
+    .map_err(|_| render_timeout_failure(state.render_build_timeout))??;
 
     // `only_story_ids` が来ているときだけ baseline の名前を流用候補にする。
     // baseline は finalize が照合のうえ固定したもの（`builds.baseline_id`）を使う。
@@ -368,6 +404,7 @@ async fn run(
             only_story_ids,
             baseline_names,
             timeout: state.render_build_timeout,
+            started_at,
         },
     )
     .await?;
@@ -509,11 +546,14 @@ pub struct RenderPipelineInput {
     pub only_story_ids: Option<Vec<String>>,
     /// 流用候補となる baseline のスクリーンショット名。
     pub baseline_names: HashSet<String>,
-    /// 展開から撮影完了までの上限（`RENDER_BUILD_TIMEOUT_SECS`）。
+    /// 1 ビルドの上限（`RENDER_BUILD_TIMEOUT_SECS`）。`started_at` から数える。
     pub timeout: std::time::Duration,
+    /// claim した時刻。バンドルの取得もこの上限に含める（呼び出し側が
+    /// `started_at + timeout` で取得を打ち切る）。
+    pub started_at: tokio::time::Instant,
 }
 
-fn render_timeout_failure(timeout: std::time::Duration) -> anyhow::Error {
+pub(crate) fn render_timeout_failure(timeout: std::time::Duration) -> anyhow::Error {
     classified_render_failure(
         BuildFailureOrigin::Vrt,
         "render_timeout",
@@ -541,8 +581,9 @@ pub async fn execute_render_pipeline<S: RenderSink>(
         only_story_ids,
         baseline_names,
         timeout,
+        started_at,
     } = input;
-    let deadline = tokio::time::Instant::now() + timeout;
+    let deadline = started_at + timeout;
 
     // 一時ディレクトリは TempDir が drop されるときに必ず消える
     // （成功・失敗・panic のいずれでも）。
@@ -572,11 +613,15 @@ pub async fn execute_render_pipeline<S: RenderSink>(
     }
 
     // バンドル展開が終わり、撮影対象のストーリー数が確定した時点で開始行を残す。
-    sink.log(
-        LogLevel::Info,
-        format!("render started: {} stories", bundle.stories.len()),
+    tokio::time::timeout_at(
+        deadline,
+        sink.log(
+            LogLevel::Info,
+            format!("render started: {} stories", bundle.stories.len()),
+        ),
     )
-    .await?;
+    .await
+    .map_err(|_| render_timeout_failure(timeout))??;
 
     tracing::info!(
         %build_id,

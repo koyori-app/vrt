@@ -266,6 +266,15 @@ pub async fn claim_next_for_runner(
 ) -> Result<Option<ClaimedRenderJobResponse>, AppError> {
     let worker_id = request.worker_id.as_str();
     touch_worker(db, runner, worker_id).await?;
+    // runner は手が空いたときにしか /poll しないので、このセッションがまだ掴んでいる
+    // ジョブは応答を受け取れなかった取りこぼしである。心拍は生きていて孤児回収に
+    // 掛からないため、ここで `Pending` へ戻す（下の claim で取り直せる）。
+    db.execute_raw(stmt(
+        "UPDATE apalis.jobs SET status = 'Pending', lock_by = NULL, lock_at = NULL \
+         WHERE lock_by = $1 AND status IN ('Running', 'Queued')",
+        vec![worker_id.into()],
+    ))
+    .await?;
     reenqueue_orphaned(db, queue, REENQUEUE_ORPHANED_AFTER).await?;
 
     // 終端済み・引き渡し修復だけのジョブは片付けて次を探す。無限に回らないよう上限を置く。
@@ -305,7 +314,17 @@ pub async fn claim_next_for_runner(
         .await?;
 
         let job = decode_job(&row)?;
-        let build = service::builds::get_build(&txn, job.build_id).await?;
+        let build = match service::builds::get_build(&txn, job.build_id).await {
+            Ok(build) => build,
+            // ビルドが消えたジョブを残すと、毎回の /poll が同じ行で 404 を返し続ける。
+            Err(AppError::NotFound) => {
+                tracing::info!(build_id = %job.build_id, "dropping render job of a deleted build");
+                mark_job_done(&txn, &row.id, worker_id).await?;
+                txn.commit().await?;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let build = match (build.mode, build.status) {
             (BuildMode::Storybook, BuildStatus::Queued) => {
                 service::builds::transition(&txn, build, BuildStatus::Rendering).await?
@@ -427,15 +446,15 @@ pub async fn fail_leased_job(
         ));
     }
     let worker_id = request.worker_id.as_str();
-    let lease = match load_lease(db, queue, runner, worker_id, task_id, false).await? {
+    // リースの検証から `failed` 化・`Done` までをジョブ行のロック下で行う。ロックを
+    // 外すと、検証の直後に孤児回収・再 claim された別 runner のビルドを壊せる。
+    let txn = db.begin().await?;
+    let lease = match load_lease(&txn, queue, runner, worker_id, task_id, true).await? {
         LeaseState::Held(lease) => lease,
         LeaseState::AlreadyDone => return Ok(()),
     };
-    crate::render_build::record_render_failure(
-        db,
-        storage,
-        github_status_storage,
-        storage_min_retention_days,
+    crate::render_build::mark_render_failed(
+        &txn,
         lease.build.id,
         &format!("[{}] {}", runner.name, request.message),
         request.failure_origin,
@@ -443,9 +462,18 @@ pub async fn fail_leased_job(
     )
     .await
     .map_err(AppError::Internal)?;
-    if !mark_job_done(db, &lease.task_id, worker_id).await? {
+    if !mark_job_done(&txn, &lease.task_id, worker_id).await? {
         return Err(lease_lost());
     }
+    txn.commit().await?;
+    crate::render_build::after_render_failure(
+        db,
+        storage,
+        github_status_storage,
+        storage_min_retention_days,
+        lease.build.id,
+    )
+    .await;
     Ok(())
 }
 
@@ -457,15 +485,18 @@ pub async fn append_leased_logs(
     request: &RunnerAppendLogsRequest,
     task_id: &str,
 ) -> Result<(), AppError> {
-    let lease = verify_lease(db, queue, runner, &request.worker_id, task_id, false).await?;
+    // 検証と追記を同じロック下で行い、回収後のゾンビのログを混ぜない。
+    let txn = db.begin().await?;
+    let lease = verify_lease(&txn, queue, runner, &request.worker_id, task_id, true).await?;
     for line in &request.lines {
         let level = match line.level {
             RunnerLogLevel::Info => LogLevel::Info,
             RunnerLogLevel::Warn => LogLevel::Warn,
             RunnerLogLevel::Error => LogLevel::Error,
         };
-        service::build_logs::append(db, lease.build.id, level, line.message.clone()).await?;
+        service::build_logs::append(&txn, lease.build.id, level, line.message.clone()).await?;
     }
+    txn.commit().await?;
     Ok(())
 }
 
@@ -857,14 +888,25 @@ impl RenderSink for HttpRenderSink<'_> {
     }
 }
 
-/// リースを失った・トークンが無効になったなど、続行できない失敗か。
-fn is_fatal(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<RunnerClientError>(),
-            Some(RunnerClientError::Unauthorized | RunnerClientError::LeaseLost)
+/// 原因の連鎖にある [`RunnerClientError`]。
+fn client_error(error: &anyhow::Error) -> Option<&RunnerClientError> {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<RunnerClientError>())
+}
+
+/// `/fail` を送らずに打ち切る失敗か。リースの喪失・トークンの無効化に加え、通信の
+/// 失敗（API の再起動など一時的なもの）もビルドを `failed` に確定させない。ジョブは
+/// 次の `/poll` で `Pending` へ戻り、撮影し直される。
+fn skips_fail_report(error: &anyhow::Error) -> bool {
+    matches!(
+        client_error(error),
+        Some(
+            RunnerClientError::Unauthorized
+                | RunnerClientError::LeaseLost
+                | RunnerClientError::Transport(_)
         )
-    })
+    )
 }
 
 /// 1 件のジョブを撮影して `/complete` か `/fail` まで送る。
@@ -908,8 +950,15 @@ async fn run_claimed_job(
         })
     };
 
+    // ビルド全体の上限は claim から数え、バンドルの取得も含める。
+    let started_at = tokio::time::Instant::now();
     let render = async {
-        let bundle = client.download_storybook(worker_id, task_id).await?;
+        let bundle = tokio::time::timeout_at(
+            started_at + config.render_build_timeout,
+            client.download_storybook(worker_id, task_id),
+        )
+        .await
+        .map_err(|_| crate::render_build::render_timeout_failure(config.render_build_timeout))??;
         let mut options = service::render::RenderOptions::new(
             config.chromium_path.clone(),
             job.viewport_width,
@@ -930,6 +979,7 @@ async fn run_claimed_job(
                 only_story_ids: job.only_story_ids.clone(),
                 baseline_names: job.baseline_names.iter().cloned().collect(),
                 timeout: config.render_build_timeout,
+                started_at,
             },
         )
         .await
@@ -947,7 +997,7 @@ async fn run_claimed_job(
 
     match outcome {
         Ok(()) => client.complete(worker_id, task_id).await?,
-        Err(error) if is_fatal(&error) => return Err(error),
+        Err(error) if skips_fail_report(&error) => return Err(error),
         Err(error) => {
             let (origin, code) = crate::render_build::render_failure_classification(&error);
             tracing::error!(build_id = %job.build_id, %error, ?origin, code, "render build failed");
@@ -985,7 +1035,10 @@ pub async fn run_http_runner(
         }
         let claimed = match client.poll(&session.worker_id).await {
             Ok(claimed) => {
-                failures = 0;
+                // ジョブを受け取っただけでは数え直さない（撮影中の通信失敗が続くなら止める）。
+                if claimed.is_none() {
+                    failures = 0;
+                }
                 claimed
             }
             Err(error @ (RunnerClientError::Unauthorized | RunnerClientError::LeaseLost)) => {
@@ -1006,7 +1059,22 @@ pub async fn run_http_runner(
             Some(job) => {
                 tracing::info!(build_id = %job.build_id, task_id = %job.task_id, "claimed render job");
                 // SIGTERM を受けても処理中の 1 件は最後まで送る。
-                run_claimed_job(&config, &client, &session.worker_id, job).await?;
+                match run_claimed_job(&config, &client, &session.worker_id, job).await {
+                    Ok(()) => failures = 0,
+                    Err(error)
+                        if matches!(
+                            client_error(&error),
+                            Some(RunnerClientError::Transport(_))
+                        ) =>
+                    {
+                        failures += 1;
+                        tracing::warn!(error = %format!("{error:#}"), failures, "runner lost contact with the API during a job; it will be released on the next poll");
+                        if failures >= config.max_consecutive_failures {
+                            return Err(error.context("runner could not reach the API repeatedly"));
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             None => {
                 tokio::select! {
