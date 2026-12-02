@@ -287,11 +287,45 @@ pub async fn upsert_oauth_user(
     )))
 }
 
+/// テスト用ログインのユーザーが持つ OAuth 連携の `provider`。
+pub const TEST_LOGIN_PROVIDER: &str = "test";
+
 /// **テスト専用。** ユーザー名だけでユーザーを取得または作成する。
 ///
-/// OAuth 連携を持たないユーザーを作るため、e2e のセッション種付け以外では使わない。
+/// 実在のプロバイダーの連携は持たせず、`test:<username>` の連携だけを持たせる
+/// （e2e が `ADMIN_USERS=test:<username>` でサービス管理者を指定できるように）。
+/// e2e のセッション種付け以外では使わない。
 /// 呼び出し側（`handlers::auth::test_login`）が `TEST_LOGIN_ENABLED` を検査してから使う。
 pub async fn upsert_test_user(
+    db: &DatabaseConnection,
+    username: &str,
+) -> Result<users::Model, AuthError> {
+    let user = get_or_create_test_user(db, username).await?;
+    if find_connection(db, TEST_LOGIN_PROVIDER, &user.username)
+        .await?
+        .is_none()
+    {
+        let inserted = oauth_connections::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            user_id: Set(user.id),
+            provider: Set(TEST_LOGIN_PROVIDER.to_string()),
+            provider_user_id: Set(user.username.clone()),
+            access_token_enc: Set(None),
+            created_at: Set(Utc::now().fixed_offset()),
+        }
+        .insert(db)
+        .await;
+        match inserted {
+            // 並行実行で先に作られた場合はそれでよい。
+            Ok(_) => {}
+            Err(e) if is_postgres_unique_violation(&e) => {}
+            Err(e) => return Err(AuthError::Internal(e.into())),
+        }
+    }
+    Ok(user)
+}
+
+async fn get_or_create_test_user(
     db: &DatabaseConnection,
     username: &str,
 ) -> Result<users::Model, AuthError> {

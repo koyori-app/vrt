@@ -29,7 +29,7 @@ pub async fn me(
 ) -> Result<Json<MeResponse>, AppError> {
     let user = user_service::get_user(&state.db, auth.user_id).await?;
 
-    let is_admin = state.settings.is_service_admin(&user.username);
+    let is_admin = user_service::is_service_admin(&state.db, &state.settings, user.id).await?;
     Ok(Json(MeResponse::from_user(user, is_admin)))
 }
 
@@ -65,7 +65,7 @@ pub async fn update_me(
 
     let Some(language) = payload.language else {
         // 変更対象が無いボディは読み取りと同じ——余計な UPDATE を打たない。
-        let is_admin = state.settings.is_service_admin(&user.username);
+        let is_admin = user_service::is_service_admin(&state.db, &state.settings, user.id).await?;
         return Ok(Json(MeResponse::from_user(user, is_admin)));
     };
 
@@ -76,6 +76,6 @@ pub async fn update_me(
     )
     .await?;
 
-    let is_admin = state.settings.is_service_admin(&updated.username);
+    let is_admin = user_service::is_service_admin(&state.db, &state.settings, updated.id).await?;
     Ok(Json(MeResponse::from_user(updated, is_admin)))
 }

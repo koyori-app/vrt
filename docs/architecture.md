@@ -369,7 +369,7 @@ Compose は `stop_grace_period: 1h` を設定しているため、Dokploy 側で
 
 外部 runner は DB とストレージへ接続せず、画面で発行した `rnr_` トークンで API の
 `/v1/runner/*` を通して同じ `render_build` キューを消費する。サービス共有 runner
-（`ADMIN_USERNAMES` のサービス管理者が `/settings/runners` で発行）は全テナントを、
+（`ADMIN_USERS` のサービス管理者が `/settings/runners` で発行）は全テナントを、
 テナント専属 runner（テナント admin がテナント設定で発行）はそのテナントのビルドだけを処理する。
 ジョブ操作はすべて `worker_id`（`http-runner:{runner_id}:{uuid}`）と `apalis.jobs.lock_by` の
 一致で検査し、孤児回収や失効でリースを失った runner の遅い要求は 409 で拒否する。

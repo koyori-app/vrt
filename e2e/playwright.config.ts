@@ -46,7 +46,7 @@ export default defineConfig({
         // Debug builds only — a release build refuses to start with it set.
         TEST_LOGIN_ENABLED: "true",
         // runners.spec.ts のサービス管理者（/settings/runners を開ける）。
-        ADMIN_USERNAMES: "e2e-service-admin",
+        ADMIN_USERS: "test:e2e-service-admin",
         // Required-but-unused settings. OAuth is never exercised by the specs.
         PERSONAL_TOKEN_SECRET: "00000000000000000000000000000000",
         OAUTH_TOKEN_ENCRYPTION_KEY: "01234567890123456789012345678901",

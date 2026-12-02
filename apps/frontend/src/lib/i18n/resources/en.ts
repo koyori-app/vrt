@@ -255,7 +255,7 @@ export const en = {
   runners: {
     serviceTitle: "Shared runners",
     serviceDescription:
-      "External runners that render Storybook builds for every tenant. Only service admins (ADMIN_USERNAMES) can manage them.",
+      "External runners that render Storybook builds for every tenant. Only service admins (ADMIN_USERS) can manage them.",
     tenantTitle: "Runners",
     tenantDescription:
       "External runners that render this tenant's Storybook builds only. They share the queue with the built-in runners: whichever is free takes the next build.",

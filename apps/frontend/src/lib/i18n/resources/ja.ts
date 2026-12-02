@@ -255,7 +255,7 @@ export const ja: Resources = {
   runners: {
     serviceTitle: "共有 runner",
     serviceDescription:
-      "すべてのテナントの Storybook ビルドを撮影する外部 runner です。管理できるのはサービス管理者（ADMIN_USERNAMES）だけです。",
+      "すべてのテナントの Storybook ビルドを撮影する外部 runner です。管理できるのはサービス管理者（ADMIN_USERS）だけです。",
     tenantTitle: "Runner",
     tenantDescription:
       "このテナントの Storybook ビルドだけを撮影する外部 runner です。組み込みの runner と同じキューを共有し、空いている方が次のビルドを処理します。",

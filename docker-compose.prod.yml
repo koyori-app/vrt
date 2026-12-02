@@ -173,8 +173,11 @@ services:
       - WORKER_HEARTBEAT_STALE_SECS
       # 最古の待ちジョブがこの秒数を超えたら /v1/health/queues に oldest_wait_exceeded を出す（既定 300）。
       - QUEUE_ALERT_OLDEST_WAIT_SECS
-      # サービス共有 runner を画面（/settings/runners）から管理できるユーザー名（カンマ区切り）。
-      - ADMIN_USERNAMES
+      # サービス共有 runner を画面（/settings/runners）から管理できるサービス管理者
+      # （カンマ区切りの `provider:provider_user_id` かユーザー UUID。.env.production.example 参照）。
+      - ADMIN_USERS
+      # ロールバックで backend の Render worker を動かすときの 1 ビルドの上限（runner と同じ値にする）。
+      - RENDER_BUILD_TIMEOUT_SECS
       # --- GitHub App（任意。PR ステータス連携）---
       # GITHUB_APP_ID と GITHUB_APP_PRIVATE_KEY_PEM の両方が揃って初めて有効。
       # 片方だけだと警告ログのみで無言で無効になる。PEM は改行を \n にエスケープして 1 行で渡す

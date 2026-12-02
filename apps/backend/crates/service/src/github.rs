@@ -1545,7 +1545,7 @@ mod tests {
             job_workers_enabled: true,
             storybook_render_enabled_override: None,
             test_login_enabled: false,
-            admin_usernames: None,
+            admin_users: None,
             render_build_timeout_secs: common::settings::DEFAULT_RENDER_BUILD_TIMEOUT_SECS,
             queue_alert_oldest_wait_secs: common::settings::DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS,
         };
@@ -1595,7 +1595,7 @@ mod tests {
             job_workers_enabled: true,
             storybook_render_enabled_override: None,
             test_login_enabled: false,
-            admin_usernames: None,
+            admin_users: None,
             render_build_timeout_secs: common::settings::DEFAULT_RENDER_BUILD_TIMEOUT_SECS,
             queue_alert_oldest_wait_secs: common::settings::DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS,
         };

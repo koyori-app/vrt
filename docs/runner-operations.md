@@ -45,7 +45,11 @@ baseline の流用（`only_story_ids`）もサーバー側で複製し、baselin
 
 ## 外部 runner を画面から追加する
 
-- サービス共有: 環境変数 `ADMIN_USERNAMES`（カンマ区切り、大文字小文字は無視）に含まれるユーザーだけが、アカウントメニューの「共有 runner」（`/settings/runners`）から追加・失効できる。
+- サービス共有: 環境変数 `ADMIN_USERS` に含まれるユーザーだけが、アカウントメニューの「共有 runner」（`/settings/runners`）から追加・失効できる。
+  - カンマ区切りで、各要素は `プロバイダー:プロバイダーのユーザー ID`（`github:12345`・`gitlab:678`・`gitlab_selfhosted:9`）か、VRT のユーザー UUID（`users.id`）にする。
+  - ユーザー名では指定できない。ユーザー名は別のプロバイダーや先に登録した人に取られうるため。
+  - GitHub の数値 ID は `https://api.github.com/users/<login>` の `id`、GitLab はプロフィールの「User ID」で分かる。ログイン済みなら `SELECT id FROM users WHERE username = '...'` の UUID でもよい。
+  - 形式が誤っていると backend は起動しない。
 - テナント専属: テナントの admin 以上が、テナント設定の「Runner」から追加・失効できる。member は一覧だけ見られる。
 
 追加するとトークン（`rnr_...`）と起動コマンドを一度だけ表示する。
@@ -60,6 +64,8 @@ docker run -d --name vrt-runner --restart unless-stopped --stop-timeout 3600 \
 ```
 
 - サーバーと同じイメージを使う。フォントや Chromium の版が違うと、同じ Storybook でも差分が出る。
+  - `vrt-backend:prod` は本番ホストで compose がビルドしたローカルのタグで、レジストリには無い。別のホストへは `docker save vrt-backend:prod | ssh <runner-host> docker load` で同じイメージを運ぶ（backend を更新したら runner 側も運び直す）。
+  - 別の名前で運んだときは、起動コマンドの `vrt-backend:prod` をその名前に読み替える。
 - `DATABASE_URL` と `VRT_RUNNER_TOKEN` は同時に指定できない（起動を拒否する）。
 - 外部 runner だけの構成でも Storybook ビルドを受け付ける。サービス共有か、そのテナント専属の未失効 runner が 1 台でもあれば、ビルドの作成と再実行が通る。
 - 失効するとトークンはすぐに 401 になり、その runner が処理中だったジョブはすぐキューへ戻って別の runner が処理する。
@@ -184,6 +190,6 @@ WHERE j.job_type = 'render_build'
 2. backend を `RENDER_WORKER_ENABLED=true` にして再デプロイする。
 3. `/v1/health/queues` の `render_build` で `live_workers` が増えたことを確かめる。
 4. runner サービスを 0 replica にする（停止猶予内に処理中のビルドは完走する）。外部 runner は画面から失効させる。
-5. `STORYBOOK_RENDER_ENABLED` は `true` のままでよい（`false` にすると Storybook ビルドの作成が 400 になる）。
+5. `STORYBOOK_RENDER_ENABLED` は `true` のままにする。`false` にすると、未失効の外部 runner が 1 台も無いテナントでは Storybook ビルドの作成と再実行が 400 になる。
 
 戻した後に止まったビルドがあれば、上の「止まったビルドの確認と復旧」で回収する。

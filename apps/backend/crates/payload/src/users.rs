@@ -50,7 +50,7 @@ pub struct MeResponse {
     /// 表示言語。`null` は未設定（クライアント側の判定に任せる）。
     #[schema(nullable)]
     pub language: Option<Language>,
-    /// `ADMIN_USERNAMES` に含まれるサービス管理者か（サービス共有 runner を管理できる）。
+    /// `ADMIN_USERS` に含まれるサービス管理者か（サービス共有 runner を管理できる）。
     pub is_service_admin: bool,
 }
 

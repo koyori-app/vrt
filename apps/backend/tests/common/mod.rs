@@ -500,7 +500,7 @@ pub struct TestAppOptions {
     pub storybook_render_enabled: Option<bool>,
     /// API プロセス内の render worker を起動しない（外部 runner だけで回す試験用）。
     pub without_render_worker: bool,
-    /// この TestApp の OAuth ユーザーを `ADMIN_USERNAMES`（サービス管理者）に入れる。
+    /// この TestApp の OAuth ユーザーを `ADMIN_USERS`（サービス管理者）に入れる。
     pub oauth_user_is_service_admin: bool,
 }
 
@@ -561,9 +561,9 @@ impl TestApp {
         if let Some(enabled) = options.storybook_render_enabled {
             settings.storybook_render_enabled_override = Some(enabled);
         }
-        settings.admin_usernames = options
+        settings.admin_users = options
             .oauth_user_is_service_admin
-            .then(|| provider.username.clone());
+            .then(|| format!("{TEST_PROVIDER}:{}", provider.user_id));
 
         // GitHub App は「設定されていれば有効」。既定（`TestApp::new`）では未設定のまま
         // 起動して、連携が無効なときにフローが壊れないことも同時に確かめる。

@@ -1,6 +1,6 @@
 //! 外部 HTTP runner の管理 API と runner プロトコル。
 //!
-//! - サービス共有 runner（`/v1/runners`）: セッション＋`ADMIN_USERNAMES` のサービス管理者だけ。
+//! - サービス共有 runner（`/v1/runners`）: セッション＋`ADMIN_USERS` のサービス管理者だけ。
 //! - テナント専属 runner（`/v1/tenants/{tenant_id}/runners`）: 一覧は member、作成と失効は admin 以上。
 //! - runner プロトコル（`/v1/runner/*`）: `Bearer rnr_...` の [`RunnerAuth`] だけ。
 
@@ -44,11 +44,10 @@ fn to_response(item: runner_service::RunnerWithStatus) -> RunnerResponse {
     }
 }
 
-/// セッションで、かつ `ADMIN_USERNAMES` に含まれるユーザーだけを通す。
+/// セッションで、かつ `ADMIN_USERS` に含まれるユーザーだけを通す。
 async fn require_service_admin(state: &AppState, auth: &AuthUser) -> Result<(), AppError> {
     auth.require_session()?;
-    let user = service::users::get_user(&state.db, auth.user_id).await?;
-    if !state.settings.is_service_admin(&user.username) {
+    if !service::users::is_service_admin(&state.db, &state.settings, auth.user_id).await? {
         return Err(AppError::Forbidden);
     }
     Ok(())
@@ -118,7 +117,7 @@ async fn revoke_scoped(
     path = "/",
     tag = "Runners",
     summary = "サービス共有 runner の一覧",
-    description = "`ADMIN_USERNAMES` に含まれるサービス管理者のセッションだけが使える。",
+    description = "`ADMIN_USERS` に含まれるサービス管理者のセッションだけが使える。",
     responses(
         (status = 200, description = "runner 一覧", body = RunnerListResponse),
         SessionAuthErrors,

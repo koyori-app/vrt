@@ -4,7 +4,7 @@
  * runner の撮影そのものは backend の統合テストが見る。ここで確かめるのは、
  * 画面で発行した `rnr_` トークンがそのまま runner プロトコルで使え、登録すると
  * 画面がオンラインになり、失効すると即座に 401 になることと、サービス共有 runner の
- * 画面がサービス管理者（ADMIN_USERNAMES）にしか開かないことである。
+ * 画面がサービス管理者（ADMIN_USERS）にしか開かないことである。
  */
 import { expect, test, type Page } from "@playwright/test";
 

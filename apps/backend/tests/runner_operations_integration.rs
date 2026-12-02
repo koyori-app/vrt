@@ -795,7 +795,7 @@ async fn runner_ids(app: &TestApp, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// サービス共有 runner は ADMIN_USERNAMES のセッションだけが扱え、
+/// サービス共有 runner は ADMIN_USERS のセッションだけが扱え、
 /// テナント専属 runner の一覧・失効とは互いに混ざらない。
 #[tokio::test(flavor = "multi_thread")]
 async fn service_runners_are_admin_only_and_scoped_apart_from_tenant_runners() {
@@ -1577,4 +1577,33 @@ async fn the_render_timeout_covers_the_bundle_download() {
         fail_reports_from(&server, Duration::from_secs(1), Duration::from_millis(2000)).await;
     assert_eq!(fails.len(), 1, "{fails:?}");
     assert_eq!(fails[0]["failure_code"], "render_timeout", "{fails:?}");
+}
+
+/// サービス管理者は OAuth 連携の不変 ID で照合する。同じユーザー名で先に登録した
+/// 別人は管理者にならず、本人はユーザー名がずれても管理者のままになる。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lookalike_username_does_not_make_a_service_admin() {
+    let app = TestApp::new_with(TestAppOptions {
+        test_login: true,
+        oauth_user_is_service_admin: true,
+        ..TestAppOptions::default()
+    })
+    .await;
+    let res = app
+        .post_json(
+            "/v1/auth/test-login",
+            json!({ "username": app.provider.username }),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let me: Value = app.get("/v1/users/me").await.json().await.unwrap();
+    assert_eq!(me["username"], app.provider.username.as_str());
+    assert_eq!(me["is_service_admin"], false, "{me}");
+    assert_eq!(app.get("/v1/runners").await.status(), StatusCode::FORBIDDEN);
+
+    assert!(app.login_via_oauth().await.status().is_redirection());
+    let me: Value = app.get("/v1/users/me").await.json().await.unwrap();
+    assert_ne!(me["username"], app.provider.username.as_str(), "{me}");
+    assert_eq!(me["is_service_admin"], true, "{me}");
+    assert_eq!(app.get("/v1/runners").await.status(), StatusCode::OK);
 }

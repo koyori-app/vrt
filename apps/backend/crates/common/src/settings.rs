@@ -2,6 +2,18 @@ use config::{Config, Environment};
 use serde::Deserialize;
 use validator::Validate;
 
+/// `ADMIN_USERS` の 1 要素。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceAdmin {
+    /// ユーザー UUID（`users.id`）。
+    User(sea_orm::prelude::Uuid),
+    /// OAuth 連携（`oauth_connections` の `provider` と `provider_user_id`）。
+    Connection {
+        provider: String,
+        provider_user_id: String,
+    },
+}
+
 #[derive(Clone, Deserialize, Validate)]
 pub struct Settings {
     pub database_url: String,
@@ -118,10 +130,13 @@ pub struct Settings {
     #[serde(default)]
     pub test_login_enabled: bool,
 
-    /// サービス全体の管理者とするユーザー名（env `ADMIN_USERNAMES`、カンマ区切り）。
+    /// サービス全体の管理者（env `ADMIN_USERS`、カンマ区切り）。
     ///
-    /// 未設定・空なら該当者なし。サービス共有 runner の管理（`/v1/runners`）に使う。
-    pub admin_usernames: Option<String>,
+    /// 各要素は `provider:provider_user_id`（OAuth 連携の不変 ID。例 `github:12345`）か
+    /// ユーザー UUID（`users.id`）。ユーザー名は別プロバイダーや先に登録した人に
+    /// 取られうるので照合に使わない。未設定・空なら該当者なし。サービス共有 runner の
+    /// 管理（`/v1/runners`）に使う。
+    pub admin_users: Option<String>,
     /// 1 ビルドのレンダリング全体に掛ける上限秒数（env `RENDER_BUILD_TIMEOUT_SECS`）。
     #[serde(default = "default_render_build_timeout_secs")]
     #[validate(range(min = 1, message = "RENDER_BUILD_TIMEOUT_SECS must be at least 1"))]
@@ -216,15 +231,29 @@ impl Settings {
             .is_some_and(|p| !p.trim().is_empty())
     }
 
-    /// `ADMIN_USERNAMES` に含まれるユーザーか（前後空白除去・ASCII 大文字小文字無視）。
-    pub fn is_service_admin(&self, username: &str) -> bool {
-        self.admin_usernames.as_deref().is_some_and(|names| {
-            names
-                .split(',')
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .any(|name| name.eq_ignore_ascii_case(username.trim()))
-        })
+    /// `ADMIN_USERS` を解釈する。形式の誤りは起動時に [`load_settings`] が拒否する。
+    pub fn service_admins(&self) -> Result<Vec<ServiceAdmin>, anyhow::Error> {
+        let Some(raw) = self.admin_users.as_deref() else {
+            return Ok(Vec::new());
+        };
+        raw.split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| match entry.split_once(':') {
+                Some((provider, id)) if !provider.trim().is_empty() && !id.trim().is_empty() => {
+                    Ok(ServiceAdmin::Connection {
+                        provider: provider.trim().to_string(),
+                        provider_user_id: id.trim().to_string(),
+                    })
+                }
+                Some(_) => anyhow::bail!("ADMIN_USERS entry `{entry}` has an empty provider or id"),
+                None => entry.parse().map(ServiceAdmin::User).map_err(|_| {
+                    anyhow::anyhow!(
+                        "ADMIN_USERS entry `{entry}` must be `provider:provider_user_id` or a user UUID"
+                    )
+                }),
+            })
+            .collect()
     }
 
     /// GitHub API のベース URL（末尾スラッシュを落とした形）。
@@ -291,6 +320,7 @@ pub fn load_settings() -> Result<Settings, anyhow::Error> {
     settings
         .validate()
         .map_err(|e| anyhow::anyhow!("invalid settings: {e}"))?;
+    settings.service_admins()?;
 
     // 認証バイパスを配布バイナリに混入させないための保険。
     // 開発ビルド（debug_assertions あり）でしか有効にできない。
@@ -389,28 +419,41 @@ mod tests {
             job_workers_enabled: default_job_workers_enabled(),
             storybook_render_enabled_override: None,
             test_login_enabled: false,
-            admin_usernames: None,
+            admin_users: None,
             render_build_timeout_secs: DEFAULT_RENDER_BUILD_TIMEOUT_SECS,
             queue_alert_oldest_wait_secs: DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS,
         }
     }
 
     #[test]
-    fn service_admins_are_matched_case_insensitively_from_a_comma_list() {
+    fn service_admins_are_provider_ids_or_user_uuids() {
         let mut settings = base_settings("https://app.example.com");
-        assert!(!settings.is_service_admin("alice"));
+        assert_eq!(settings.service_admins().unwrap(), vec![]);
+        settings.admin_users = Some(" , ".into());
+        assert_eq!(settings.service_admins().unwrap(), vec![]);
 
-        settings.admin_usernames = Some(String::new());
-        assert!(!settings.is_service_admin("alice"));
-        assert!(!settings.is_service_admin(""));
+        let id = sea_orm::prelude::Uuid::new_v4();
+        settings.admin_users = Some(format!(" github:12345 ,, {id} ,gitlab: 7 "));
+        assert_eq!(
+            settings.service_admins().unwrap(),
+            vec![
+                ServiceAdmin::Connection {
+                    provider: "github".into(),
+                    provider_user_id: "12345".into(),
+                },
+                ServiceAdmin::User(id),
+                ServiceAdmin::Connection {
+                    provider: "gitlab".into(),
+                    provider_user_id: "7".into(),
+                },
+            ]
+        );
 
-        settings.admin_usernames = Some(" alice , Bob ,,".into());
-        assert!(settings.is_service_admin("alice"));
-        assert!(settings.is_service_admin("ALICE"));
-        assert!(settings.is_service_admin("bob"));
-        assert!(!settings.is_service_admin("carol"));
-        assert!(!settings.is_service_admin(""));
-        assert!(!settings.is_service_admin("ali"));
+        // ユーザー名だけ・空の要素は誤設定として拒否する（なりすましの余地を残さない）。
+        for invalid in ["alice", "github:", ":12345", "github:1,alice"] {
+            settings.admin_users = Some(invalid.into());
+            assert!(settings.service_admins().is_err(), "{invalid}");
+        }
     }
 
     #[test]

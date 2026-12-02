@@ -1,10 +1,14 @@
 //! ログイン中ユーザー自身のプロフィール操作。
 
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, ConnectionTrait, EntityTrait, prelude::Uuid};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter,
+    prelude::Uuid,
+};
 
 use common::error::AppError;
-use entity::users;
+use common::settings::ServiceAdmin;
+use entity::{oauth_connections, users};
 
 /// ユーザーを引く。存在しなければ [`AppError::NotFound`]。
 pub async fn get_user<C: ConnectionTrait>(db: &C, user_id: Uuid) -> Result<users::Model, AppError> {
@@ -12,6 +16,34 @@ pub async fn get_user<C: ConnectionTrait>(db: &C, user_id: Uuid) -> Result<users
         .one(db)
         .await?
         .ok_or(AppError::NotFound)
+}
+
+/// サービス管理者（`ADMIN_USERS`）か。OAuth 連携の不変 ID かユーザー UUID で照合する。
+pub async fn is_service_admin<C: ConnectionTrait>(
+    db: &C,
+    settings: &common::settings::Settings,
+    user_id: Uuid,
+) -> Result<bool, AppError> {
+    let admins = settings.service_admins().map_err(AppError::Internal)?;
+    if admins.contains(&ServiceAdmin::User(user_id)) {
+        return Ok(true);
+    }
+    if !admins
+        .iter()
+        .any(|admin| matches!(admin, ServiceAdmin::Connection { .. }))
+    {
+        return Ok(false);
+    }
+    let connections = oauth_connections::Entity::find()
+        .filter(oauth_connections::Column::UserId.eq(user_id))
+        .all(db)
+        .await?;
+    Ok(connections.into_iter().any(|connection| {
+        admins.contains(&ServiceAdmin::Connection {
+            provider: connection.provider,
+            provider_user_id: connection.provider_user_id,
+        })
+    }))
 }
 
 /// 表示言語を差し替える。
