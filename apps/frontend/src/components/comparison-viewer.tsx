@@ -1,5 +1,6 @@
 import { Button as SharedButton, TabPanel, Tabs } from "@koyori-app/ui-react";
-import { useId, useRef, useState } from "react";
+import { ChevronLeftIcon, ChevronRightIcon, Maximize2Icon, Minimize2Icon } from "lucide-react";
+import { useId, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ComparisonStatusBadge, ReviewStatusBadge } from "@/components/status-badge";
@@ -8,13 +9,33 @@ import { Slider } from "@/components/ui/slider";
 import { contentUrl, type Comparison } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
+/**
+ * How the selected comparison is shown. It lives in the route so switching to
+ * the expanded view (a separate mount) keeps the mode, zoom and opacity.
+ */
+export type ComparisonView = {
+  tab: string;
+  opacity: number;
+  /** Show screenshots at their natural size and scroll, instead of fitting the pane width. */
+  actualSize: boolean;
+};
+
+export function useComparisonView() {
+  return useState<ComparisonView>({ tab: "side-by-side", opacity: 50, actualSize: false });
+}
+
+/** Image sizing for the two zoom levels; Tailwind's preflight caps images at 100% otherwise. */
+const imageSize = (actualSize: boolean) => (actualSize ? "max-w-none" : "w-full");
+
 function Frame({
   label,
   src,
+  actualSize,
   className,
 }: {
   label: string;
   src: string | null;
+  actualSize: boolean;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -26,7 +47,7 @@ function Frame({
         <img
           src={src}
           alt={label}
-          className="vrt-checkerboard w-full rounded-md border border-border"
+          className={cn("vrt-checkerboard rounded-md border border-border", imageSize(actualSize))}
         />
       ) : (
         <div className="grid h-40 place-items-center rounded-md border border-dashed border-border text-xs text-muted-foreground">
@@ -40,9 +61,11 @@ function Frame({
 function SwipeView({
   baselineSrc,
   currentSrc,
+  actualSize,
 }: {
   baselineSrc: string | null;
   currentSrc: string | null;
+  actualSize: boolean;
 }) {
   const { t } = useTranslation();
   const [position, setPosition] = useState(50);
@@ -101,13 +124,16 @@ function SwipeView({
       onPointerMove={handlePointerMove}
       onPointerUp={stopDragging}
       onPointerCancel={stopDragging}
-      className="vrt-checkerboard relative w-full cursor-col-resize select-none overflow-hidden rounded-md border border-border"
+      className={cn(
+        "vrt-checkerboard relative cursor-col-resize select-none overflow-hidden rounded-md border border-border",
+        actualSize ? "w-max" : "w-full",
+      )}
     >
       <img
         src={baselineSrc}
         alt={t("comparison.baseline")}
         draggable={false}
-        className="w-full object-contain object-top"
+        className={cn("object-contain object-top", imageSize(actualSize))}
       />
       <img
         src={currentSrc}
@@ -149,15 +175,27 @@ export function ComparisonViewer({
   comparison,
   onReview,
   reviewPending,
+  view,
+  onViewChange,
+  expanded,
+  onExpandedChange,
+  position,
+  onMove,
 }: {
   comparison: Comparison;
   onReview: (action: "approve" | "reject") => void;
   reviewPending: boolean;
+  view: ComparisonView;
+  onViewChange: Dispatch<SetStateAction<ComparisonView>>;
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
+  /** Zero-based index of this comparison in the filtered list, shown while expanded. */
+  position?: { index: number; total: number };
+  onMove: (delta: number) => void;
 }) {
   const { t } = useTranslation();
   const tabId = useId();
-  const [selectedTab, setSelectedTab] = useState<string>("side-by-side");
-  const [opacity, setOpacity] = useState(50);
+  const { tab: selectedTab, opacity, actualSize } = view;
 
   const baselineSrc = comparison.baseline_entry_id
     ? contentUrl.baselineEntry(comparison.baseline_entry_id)
@@ -170,6 +208,33 @@ export function ComparisonViewer({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border p-4">
+        {expanded && position ? (
+          <div className="flex items-center gap-1">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              disabled={position.index <= 0}
+              onClick={() => onMove(-1)}
+              aria-label={t("comparison.previous")}
+              title={`${t("comparison.previous")} (←)`}
+            >
+              <ChevronLeftIcon />
+            </Button>
+            <span className="min-w-12 text-center text-xs tabular-nums text-muted-foreground">
+              {position.index + 1} / {position.total}
+            </span>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              disabled={position.index >= position.total - 1}
+              onClick={() => onMove(1)}
+              aria-label={t("comparison.next")}
+              title={`${t("comparison.next")} (→)`}
+            >
+              <ChevronRightIcon />
+            </Button>
+          </div>
+        ) : null}
         <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{comparison.name}</h2>
         <ComparisonStatusBadge status={comparison.status} />
         <ReviewStatusBadge status={comparison.review_status} />
@@ -179,6 +244,23 @@ export function ComparisonViewer({
           </span>
         ) : null}
         <div className="flex gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            aria-pressed={actualSize}
+            onClick={() => onViewChange((prev) => ({ ...prev, actualSize: !prev.actualSize }))}
+          >
+            {actualSize ? t("comparison.fitWidth") : t("comparison.actualSize")}
+          </Button>
+          <Button
+            size="icon-sm"
+            variant="outline"
+            onClick={() => onExpandedChange(!expanded)}
+            aria-label={expanded ? t("comparison.collapse") : t("comparison.expand")}
+            title={expanded ? t("comparison.collapse") : t("comparison.expand")}
+          >
+            {expanded ? <Minimize2Icon /> : <Maximize2Icon />}
+          </Button>
           <Button
             size="sm"
             variant="success"
@@ -202,7 +284,7 @@ export function ComparisonViewer({
         </p>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-auto p-4">
         <Tabs
           id={tabId}
           label={t("comparison.tabsLabel")}
@@ -213,14 +295,24 @@ export function ComparisonViewer({
             { value: "onion", label: t("comparison.onion") },
           ]}
           value={selectedTab}
-          onValueChange={setSelectedTab}
+          onValueChange={(tab) => onViewChange((prev) => ({ ...prev, tab }))}
         >
           <TabPanel value="side-by-side">
             {selectedTab === "side-by-side" ? (
               <div className="pt-4">
-                <div className="grid gap-4 lg:grid-cols-2">
-                  <Frame label={t("comparison.baseline")} src={baselineSrc} />
-                  <Frame label={t("comparison.current")} src={currentSrc} />
+                {/* At actual size both images share one scroll container, so they pan together. */}
+                <div
+                  className={cn(
+                    "grid gap-4",
+                    actualSize ? "w-max grid-cols-[max-content_max-content]" : "lg:grid-cols-2",
+                  )}
+                >
+                  <Frame
+                    label={t("comparison.baseline")}
+                    src={baselineSrc}
+                    actualSize={actualSize}
+                  />
+                  <Frame label={t("comparison.current")} src={currentSrc} actualSize={actualSize} />
                 </div>
               </div>
             ) : null}
@@ -229,7 +321,11 @@ export function ComparisonViewer({
           <TabPanel value="swipe">
             {selectedTab === "swipe" ? (
               <div className="pt-4">
-                <SwipeView baselineSrc={baselineSrc} currentSrc={currentSrc} />
+                <SwipeView
+                  baselineSrc={baselineSrc}
+                  currentSrc={currentSrc}
+                  actualSize={actualSize}
+                />
               </div>
             ) : null}
           </TabPanel>
@@ -237,7 +333,7 @@ export function ComparisonViewer({
           <TabPanel value="diff">
             {selectedTab === "diff" ? (
               <div className="pt-4">
-                <Frame label={t("comparison.diff")} src={diffSrc} />
+                <Frame label={t("comparison.diff")} src={diffSrc} actualSize={actualSize} />
               </div>
             ) : null}
           </TabPanel>
@@ -253,19 +349,24 @@ export function ComparisonViewer({
                     min={0}
                     max={100}
                     step={1}
-                    onValueChange={([value]) => setOpacity(value ?? 50)}
+                    onValueChange={([value]) =>
+                      onViewChange((prev) => ({ ...prev, opacity: value ?? 50 }))
+                    }
                   />
                   <span className="text-xs text-muted-foreground">
                     {t("comparison.currentWithOpacity", { opacity })}
                   </span>
                 </div>
                 {/* Current is stacked over baseline; the slider drives its opacity. */}
-                <div className="relative w-full">
+                <div className={cn("relative", actualSize ? "w-max" : "w-full")}>
                   {baselineSrc ? (
                     <img
                       src={baselineSrc}
                       alt={t("comparison.baseline")}
-                      className="vrt-checkerboard w-full rounded-md border border-border"
+                      className={cn(
+                        "vrt-checkerboard rounded-md border border-border",
+                        imageSize(actualSize),
+                      )}
                     />
                   ) : (
                     <div className="grid h-40 place-items-center rounded-md border border-dashed border-border text-xs text-muted-foreground">

@@ -11,12 +11,13 @@ import {
   filterComparisons,
   useComparisonFilter,
 } from "@/components/comparison-list";
-import { ComparisonViewer } from "@/components/comparison-viewer";
+import { ComparisonViewer, useComparisonView } from "@/components/comparison-viewer";
 import { CommitLink } from "@/components/commit-link";
 import { BuildLogPanel } from "@/components/build-log-panel";
 import { BuildFailureAlert } from "@/components/build-failure-alert";
 import { BuildStatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { $api, errorMessage, type Build, type Comparison } from "@/lib/api";
 import { useResolvedProject, useResolvedTenant } from "@/lib/queries";
 import { formatDate } from "@/lib/utils";
@@ -93,6 +94,8 @@ function BuildReview({
   const queryClient = useQueryClient();
   const [filter, setFilter] = useComparisonFilter();
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
+  const [view, setView] = useComparisonView();
+  const [expanded, setExpanded] = useState(false);
 
   const buildQuery = $api.useQuery(
     "get",
@@ -214,7 +217,7 @@ function BuildReview({
     [visible, selectedId],
   );
 
-  // j/k to walk the list, a/x to review — ignored while typing in a field.
+  // j/k or ←/→ to walk the list, a/x to review — ignored while typing in a field.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -230,11 +233,18 @@ function BuildReview({
       ) {
         return;
       }
+      // The expanded comparison viewer is a dialog too, but it is driven by the same keys.
       if (
-        target?.closest('[role="dialog"],[role="menu"],[role="listbox"],[aria-expanded="true"]')
+        target?.closest(
+          '[role="dialog"]:not([data-comparison-dialog]),[role="menu"],[role="listbox"],[aria-expanded="true"]',
+        )
       ) {
         return;
       }
+
+      // Arrow keys already belong to the swipe/onion sliders and the mode tabs.
+      const arrowTaken =
+        event.defaultPrevented || !!target?.closest('[role="slider"],[role="tablist"]');
 
       switch (event.key) {
         case "j":
@@ -242,6 +252,16 @@ function BuildReview({
           move(1);
           break;
         case "k":
+          event.preventDefault();
+          move(-1);
+          break;
+        case "ArrowRight":
+          if (arrowTaken) break;
+          event.preventDefault();
+          move(1);
+          break;
+        case "ArrowLeft":
+          if (arrowTaken) break;
           event.preventDefault();
           move(-1);
           break;
@@ -415,7 +435,9 @@ function BuildReview({
           />
           <p className="shrink-0 border-t border-border px-3 py-2 text-[11px] text-muted-foreground">
             <kbd className="rounded border border-border px-1">j</kbd>/
-            <kbd className="rounded border border-border px-1">k</kbd> {t("build.shortcutMove")} ·{" "}
+            <kbd className="rounded border border-border px-1">k</kbd>/
+            <kbd className="rounded border border-border px-1">←</kbd>/
+            <kbd className="rounded border border-border px-1">→</kbd> {t("build.shortcutMove")} ·{" "}
             <kbd className="rounded border border-border px-1">a</kbd> {t("build.shortcutApprove")}{" "}
             · <kbd className="rounded border border-border px-1">x</kbd> {t("build.shortcutReject")}
           </p>
@@ -427,6 +449,11 @@ function BuildReview({
               comparison={selected}
               reviewPending={reviewComparison.isPending}
               onReview={(action) => review(selected, action)}
+              view={view}
+              onViewChange={setView}
+              expanded={false}
+              onExpandedChange={setExpanded}
+              onMove={move}
             />
           ) : (
             <p className="grid flex-1 place-items-center p-8 text-sm text-muted-foreground">
@@ -435,6 +462,36 @@ function BuildReview({
           )}
         </section>
       </div>
+
+      {/* Full-screen review of the selected comparison; ←/→ keep walking the list. */}
+      <Dialog open={expanded && !!selected} onOpenChange={setExpanded}>
+        <DialogContent
+          data-comparison-dialog=""
+          showCloseButton={false}
+          aria-describedby={undefined}
+          className="top-0 left-0 flex h-dvh w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none bg-background p-0 ring-0 sm:max-w-none"
+        >
+          {selected ? (
+            <>
+              <DialogTitle className="sr-only">{selected.name}</DialogTitle>
+              <ComparisonViewer
+                comparison={selected}
+                reviewPending={reviewComparison.isPending}
+                onReview={(action) => review(selected, action)}
+                view={view}
+                onViewChange={setView}
+                expanded
+                onExpandedChange={setExpanded}
+                position={{
+                  index: visible.findIndex((comparison) => comparison.id === selected.id),
+                  total: visible.length,
+                }}
+                onMove={move}
+              />
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
