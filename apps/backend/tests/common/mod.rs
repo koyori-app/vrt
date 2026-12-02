@@ -504,6 +504,17 @@ pub struct TestAppOptions {
     pub oauth_user_is_service_admin: bool,
 }
 
+/// 接続は使い回さない。本文を読み切らずに返す応答（重複アップロードの 409 など）の後、
+/// サーバーは `Connection: close` なしで接続を閉じることがあり、次の要求が失敗する。
+fn new_client() -> Client {
+    Client::builder()
+        .cookie_store(true)
+        .redirect(Policy::none())
+        .pool_max_idle_per_host(0)
+        .build()
+        .expect("reqwest client")
+}
+
 pub struct TestApp {
     pub state: AppState,
     pub base_url: String,
@@ -678,11 +689,7 @@ impl TestApp {
             backend::server::spawn_render_build_worker(&state, worker_shutdown_rx);
         }
 
-        let client = Client::builder()
-            .cookie_store(true)
-            .redirect(Policy::none())
-            .build()
-            .expect("reqwest client");
+        let client = new_client();
 
         Self {
             state,
@@ -721,11 +728,7 @@ impl TestApp {
 
     /// セッション Cookie を捨てた新しいクライアントに差し替える。
     pub fn reset_session_client(&mut self) {
-        self.client = Client::builder()
-            .cookie_store(true)
-            .redirect(Policy::none())
-            .build()
-            .expect("reqwest client");
+        self.client = new_client();
     }
 
     pub async fn get(&self, path: &str) -> Response {
