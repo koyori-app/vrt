@@ -15,6 +15,7 @@ import {
   LanguagesIcon,
   LogOutIcon,
   PlusIcon,
+  ServerIcon,
   SettingsIcon,
 } from "lucide-react";
 import { useId } from "react";
@@ -117,6 +118,17 @@ export function AppNavigation({
                   href: router.buildLocation({ to: "/settings/tokens" }).publicHref,
                   icon: <KeyIcon className="size-4" />,
                 },
+                // サービス共有 runner の管理はサービス管理者にだけ見せる。
+                ...(me.is_service_admin
+                  ? [
+                      {
+                        value: "runners",
+                        label: t("nav.runners"),
+                        href: router.buildLocation({ to: "/settings/runners" }).publicHref,
+                        icon: <ServerIcon className="size-4" />,
+                      },
+                    ]
+                  : []),
                 {
                   value: "language",
                   label: t("nav.language"),

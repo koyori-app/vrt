@@ -59,6 +59,7 @@ cargo fmt --all
 - Linux では `.cargo/config.toml` が `mold` リンカを要求するため、`mold` を入れておく
 - `storybook` モードのレンダリングには Chromium が必要（`CHROMIUM_PATH` で指定。未設定時は storybook モードのみ無効化）。`cargo test` のレンダリング系テストは `CHROMIUM_PATH` → `PATH` → Playwright キャッシュ（`~/.cache/ms-playwright`）の順に探し、無ければスキップする
 - Render worker やジョブワーカーは `cargo run --bin vrt-runner` / `vrt-worker` として API から分離して起動できる（構成とデプロイ手順は [docs/architecture.md](docs/architecture.md)）
+- 別ホストの外部 runner は、画面（`/settings/runners` またはテナント設定）で発行したトークンを `VRT_RUNNER_TOKEN` に渡して起動する（導入・監視・ロールバックは [docs/runner-operations.md](docs/runner-operations.md)）
 
 ### frontend
 
@@ -168,6 +169,7 @@ GitHub App を設定してあれば、承認 / 却下の結果は PR の commit 
 | ドキュメント | 内容 |
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | 全体構成・クレート依存・認証・状態機械・独立ワーカー / runner・ストレージ・content hash 比較・i18n |
+| [docs/runner-operations.md](docs/runner-operations.md) | Render runner の導入・外部 runner の追加・実行時間の上限・監視・障害対応・ロールバック |
 | [docs/ci-and-cli.md](docs/ci-and-cli.md) | `vrt` CLI の入手・全オプション（`--exit-zero-on-changes` / `--json` 等）・低レベル CI API・名前規則 |
 | [docs/selective-capture.md](docs/selective-capture.md) | 変更検出と部分撮影（`vrt stamp` / provenance・`vrt plan`・capture plan API・`--only-changed`） |
 | [docs/storybook-rendering.md](docs/storybook-rendering.md) | Storybook レンダリング仕様（アニメーション / キャレット静止・Web Font 待ち・fail-closed 検証・`prefers-reduced-motion`） |

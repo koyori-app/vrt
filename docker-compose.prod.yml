@@ -171,6 +171,13 @@ services:
       # /v1/health/queues の live_workers 判定に使うので、worker / runner と同じ値にすること。
       # 値がずれると、外形監視が健全なキューを死んだと報告したり、逆に再起動中の窓を隠したりする。
       - WORKER_HEARTBEAT_STALE_SECS
+      # 最古の待ちジョブがこの秒数を超えたら /v1/health/queues に oldest_wait_exceeded を出す（既定 300）。
+      - QUEUE_ALERT_OLDEST_WAIT_SECS
+      # サービス共有 runner を画面（/settings/runners）から管理できるサービス管理者
+      # （カンマ区切りの `provider:provider_user_id` かユーザー UUID。.env.production.example 参照）。
+      - ADMIN_USERS
+      # ロールバックで backend の Render worker を動かすときの 1 ビルドの上限（runner と同じ値にする）。
+      - RENDER_BUILD_TIMEOUT_SECS
       # --- GitHub App（任意。PR ステータス連携）---
       # GITHUB_APP_ID と GITHUB_APP_PRIVATE_KEY_PEM の両方が揃って初めて有効。
       # 片方だけだと警告ログのみで無言で無効になる。PEM は改行を \n にエスケープして 1 行で渡す
@@ -250,6 +257,7 @@ services:
     image: vrt-backend:prod
     command: ["/app/vrt-runner"]
     # デプロイ時は新規 claim を止め、進行中の build に最大 1 時間の完走猶予を与える。
+    # 1 ビルドの上限 RENDER_BUILD_TIMEOUT_SECS（既定 1800 秒）は必ずこれより短くする。
     stop_grace_period: 1h
     environment:
       - DATABASE_URL=${DATABASE_URL}
@@ -265,6 +273,10 @@ services:
       # backend と同じ値を設定する（レンダリング失敗時のプルーニングも同じガードに従わせる）。
       - STORAGE_MIN_RETENTION_DAYS
       - WORKER_HEARTBEAT_STALE_SECS
+      # 1 ビルドのレンダリング全体の上限秒数（既定 1800）。超えたビルドは自動リトライせず failed。
+      - RENDER_BUILD_TIMEOUT_SECS
+      # builds.claimed_by とビルドログに残す名前（省略時は worker ID）。
+      - RUNNER_NAME
     volumes:
       - uploads:/home/app/uploads
     depends_on:

@@ -463,12 +463,15 @@ pub async fn retry_build(
     Path(build_id): Path<Uuid>,
 ) -> Result<Json<BuildResponse>, AppError> {
     auth.require_session()?;
-    let (build, _) =
+    let (build, project) =
         load_build_with_role(&state, build_id, auth.user_id, TenantRole::Admin).await?;
 
     // 外部 runner も内蔵 worker も無い構成では queued に戻しても永久に進まない。
-    // 設定はプロセス起動中に変わらないため、状態遷移より先に拒否して failed を保つ。
-    if build.mode == BuildMode::Storybook && !state.settings.storybook_render_enabled() {
+    // 状態遷移より先に拒否して failed を保つ。
+    if build.mode == BuildMode::Storybook
+        && !state.settings.storybook_render_enabled()
+        && !service::runners::has_active_runner_for_tenant(&state.db, project.tenant_id).await?
+    {
         return Err(AppError::ConflictDetail(
             "Storybook rendering is disabled; configure an internal worker or external runner before retrying this build"
                 .into(),

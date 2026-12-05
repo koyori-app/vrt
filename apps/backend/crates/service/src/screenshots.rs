@@ -469,6 +469,173 @@ pub async fn store_ci_screenshot(
     }
 }
 
+/// 外部 runner のリースを保存のトランザクション内で検査するコールバック。
+pub type LeaseCheck = Box<
+    dyn for<'c> FnOnce(
+            &'c sea_orm::DatabaseTransaction,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'c>,
+        > + Send,
+>;
+
+/// 外部 runner が撮影したスクリーンショットを保存する。
+///
+/// [`store_ci_screenshot`] と同じく、ストレージ保存をロックの前に行い、`check`
+/// （リースの検証）と挿入を 1 つのトランザクションで行う。`check` が落ちたら
+/// 保存済みオブジェクトを補償削除する。キーは新規 UUID を含むので、補償削除が
+/// 他の runner の保存物を消すことはない。
+///
+/// 同名・同 `content_hash` の再送は既存行を返して冪等に成功する（通信断での再送）。
+/// 同名で内容が違う場合は [`AppError::Conflict`]。
+#[allow(clippy::too_many_arguments)]
+pub async fn store_runner_screenshot(
+    db: &DatabaseConnection,
+    storage: &Arc<dyn StorageBackend>,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    build_id: Uuid,
+    name: ScreenshotName,
+    bytes: Bytes,
+    metadata: Option<serde_json::Value>,
+    check: LeaseCheck,
+) -> Result<screenshots::Model, AppError> {
+    let name = name.into_string();
+    let (width, height) = validate_png(&bytes)?;
+    let content_hash = content_hash(&bytes);
+
+    let screenshot_id = Uuid::new_v4();
+    let key = screenshot_key(tenant_id, project_id, build_id, screenshot_id);
+    upload_png(storage, &key, bytes)
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("upload screenshot: {e}")))?;
+
+    let stored_key = key.clone();
+    // Ok((行, 新規に挿入したか))。
+    let result: Result<(screenshots::Model, bool), AppError> = with_transaction(db, move |txn| {
+        Box::pin(async move {
+            check(txn).await?;
+
+            let existing = screenshots::Entity::find()
+                .filter(screenshots::Column::BuildId.eq(build_id))
+                .filter(screenshots::Column::Name.eq(name.clone()))
+                .one(txn)
+                .await?;
+            if let Some(existing) = existing {
+                return if existing.content_hash.as_deref() == Some(content_hash.as_str()) {
+                    Ok((existing, false))
+                } else {
+                    Err(AppError::Conflict)
+                };
+            }
+
+            let inserted = screenshots::ActiveModel {
+                id: Set(screenshot_id),
+                build_id: Set(build_id),
+                name: Set(name),
+                storage_key: Set(stored_key),
+                width: Set(width as i32),
+                height: Set(height as i32),
+                content_hash: Set(Some(content_hash)),
+                metadata: Set(metadata),
+                created_at: Set(Utc::now().fixed_offset()),
+            }
+            .insert(txn)
+            .await?;
+            Ok((inserted, true))
+        })
+    })
+    .await;
+
+    match result {
+        Ok((model, true)) => Ok(model),
+        other => {
+            // 挿入しなかったオブジェクト（拒否・冪等な再送）を補償削除する（ベストエフォート）。
+            if let Err(delete_err) = storage.delete(&key).await {
+                tracing::warn!(
+                    %build_id,
+                    key = %key,
+                    error = %delete_err,
+                    "failed to delete the storage object of a rejected runner screenshot"
+                );
+            }
+            other.map(|(model, _)| model)
+        }
+    }
+}
+
+/// ビルドに固定された baseline から `name` の PNG を読む（部分撮影の流用元）。
+///
+/// baseline のバイト列は外部 runner へ送らず、サーバー側だけで複製する。
+pub async fn read_baseline_png_for_build<C: ConnectionTrait>(
+    db: &C,
+    storage: &Arc<dyn StorageBackend>,
+    build: &entity::builds::Model,
+    name: &ScreenshotName,
+) -> Result<Bytes, AppError> {
+    let baseline_id = build.baseline_id.ok_or_else(|| {
+        AppError::BadRequestDetail("this build has no fixed baseline to reuse from".into())
+    })?;
+    let entry = entity::baseline_entries::Entity::find()
+        .filter(entity::baseline_entries::Column::BaselineId.eq(baseline_id))
+        .filter(entity::baseline_entries::Column::Name.eq(name.as_str()))
+        .one(db)
+        .await?
+        .ok_or_else(|| {
+            AppError::BadRequestDetail(format!(
+                "baseline entry for `{}` disappeared during reuse",
+                name.as_str()
+            ))
+        })?;
+    let png = read_all(storage, &entry.storage_key)
+        .await
+        .map_err(|error| {
+            AppError::Internal(anyhow::anyhow!(
+                "download baseline for `{}`: {error}",
+                name.as_str()
+            ))
+        })?;
+    Ok(Bytes::from(png))
+}
+
+/// baseline の同名スクリーンショットをビルドへ複製する（内部 runner の流用経路）。
+///
+/// 既に流用済みの同名行があれば冪等に成功する。
+pub async fn reuse_baseline_screenshot_for_build(
+    db: &DatabaseConnection,
+    storage: &Arc<dyn StorageBackend>,
+    build_id: Uuid,
+    name: ScreenshotName,
+    metadata: serde_json::Value,
+) -> Result<screenshots::Model, AppError> {
+    let existing = screenshots::Entity::find()
+        .filter(screenshots::Column::BuildId.eq(build_id))
+        .filter(screenshots::Column::Name.eq(name.as_str()))
+        .one(db)
+        .await?;
+    if let Some(existing) = existing {
+        return if is_reused(&existing) {
+            Ok(existing)
+        } else {
+            Err(AppError::Conflict)
+        };
+    }
+
+    let build = crate::builds::get_build(db, build_id).await?;
+    let project = crate::projects::get_project(db, build.project_id).await?;
+    let png = read_baseline_png_for_build(db, storage, &build, &name).await?;
+    store_screenshot_with_metadata(
+        db,
+        storage,
+        project.tenant_id,
+        project.id,
+        build_id,
+        name,
+        png,
+        Some(metadata),
+    )
+    .await
+}
+
 /// ビルドのスクリーンショット一覧（名前順）。
 pub async fn list_for_build<C: ConnectionTrait>(
     db: &C,

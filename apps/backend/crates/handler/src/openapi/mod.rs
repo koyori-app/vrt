@@ -57,6 +57,10 @@ pub fn register_schemas(openapi: &mut OpenApi) {
     register_schema::<payload::github::GithubRepositoryListResponse>(components);
     register_schema::<payload::github::ClaimInstallationRequest>(components);
     register_schema::<payload::github::UpdateProjectGithubRequest>(components);
+    register_schema::<payload::runners::RunnerResponse>(components);
+    register_schema::<payload::runners::RunnerListResponse>(components);
+    register_schema::<payload::runners::CreateRunnerRequest>(components);
+    register_schema::<payload::runners::CreateRunnerResponse>(components);
     register_security_schemes(components);
     register_tags(openapi);
 }
@@ -111,6 +115,16 @@ fn register_tags(openapi: &mut OpenApi) {
         TagBuilder::new()
             .name("CI")
             .description(Some("CI クライアント向け"))
+            .build(),
+        TagBuilder::new()
+            .name("Runners")
+            .description(Some(
+                "外部 runner の登録と失効（サービス共有 / テナント専属）",
+            ))
+            .build(),
+        TagBuilder::new()
+            .name("Runner Protocol")
+            .description(Some("外部 runner 向け（`Bearer rnr_...` 専用）"))
             .build(),
         TagBuilder::new()
             .name("GitHub")

@@ -237,6 +237,43 @@ pub async fn watch_heartbeats(
     }
 }
 
+/// キューの異常の種類（`/v1/health/queues` の `alerts`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueAlert {
+    /// 生きている消費者が 1 台もいない。
+    NoLiveWorkers,
+    /// 最古の待ちジョブが閾値を超えて待っている。
+    OldestWaitExceeded,
+    /// 直近の窓で起動を繰り返し、その間に死んだワーカーがいる。
+    RestartLoop,
+}
+
+/// 再起動ループと判定する既定の窓。
+pub const DEFAULT_RESTART_WINDOW: Duration = Duration::from_secs(600);
+/// 窓内の起動回数がこれ以上なら再起動ループを疑う。
+pub const DEFAULT_RESTART_LOOP_THRESHOLD: i64 = 3;
+
+/// [`queue_health_with_config`] の判定設定。
+#[derive(Clone, Debug)]
+pub struct QueueHealthConfig {
+    pub stale_after: Duration,
+    pub oldest_wait_alert_after: Duration,
+    pub restart_window: Duration,
+    pub restart_loop_threshold: i64,
+}
+
+impl QueueHealthConfig {
+    pub fn new(stale_after: Duration, oldest_wait_alert_after: Duration) -> Self {
+        Self {
+            stale_after,
+            oldest_wait_alert_after,
+            restart_window: DEFAULT_RESTART_WINDOW,
+            restart_loop_threshold: DEFAULT_RESTART_LOOP_THRESHOLD,
+        }
+    }
+}
+
 /// 監視向けに外へ出すキュー 1 本の状態。
 #[derive(Clone, Debug, PartialEq)]
 pub struct QueueHealth {
@@ -248,64 +285,154 @@ pub struct QueueHealth {
     pub live_workers: i64,
     /// 最新ハートビートの古さ。行が 1 つも無ければ `None`。
     pub newest_heartbeat_age: Option<Duration>,
-    /// 一度も取得されていない待ちジョブ数（`attempts = 0` の Pending）。
+    /// 取得を待っているジョブ数（孤児回収で `Pending` に戻ったものと、
+    /// 再試行待ちの `Failed` を含む）。
     pub waiting_jobs: i64,
     /// その最古の待ち時間。待ちが無ければ `None`。
     pub oldest_wait: Option<Duration>,
+    /// 実行中（`Running`）のジョブ数。
+    pub running_jobs: i64,
+    /// 直近の窓（既定 10 分）に起動したワーカー数。
+    pub recent_worker_starts: i64,
+    pub alerts: Vec<QueueAlert>,
 }
 
-/// キューごとの状態を読む。
+/// 集計値からアラートを選ぶ純関数。
 ///
-/// 詰まりの検知はこの値を見る人と外形監視に任せる。滞留は「ワーカーが詰まって
-/// いる」場合と「単に混んでいる」場合を区別できず、混雑を障害と誤認して
-/// 再起動すると、孤児の再投入で `attempts` を消費して事態を悪化させる。
+/// 再起動ループは「窓内の起動回数が閾値以上」かつ「窓内に起動して既に死んだ行がある、
+/// または起動回数が生存数 + 1 を超える」ときだけ立てる。正常な複数 replica の
+/// 同時起動（3 台起動で生存 3・起動 3）は誤検知しない。
+pub fn queue_alerts(
+    config: &QueueHealthConfig,
+    live_workers: i64,
+    oldest_wait: Option<Duration>,
+    recent_worker_starts: i64,
+    recent_dead_workers: i64,
+) -> Vec<QueueAlert> {
+    let mut alerts = Vec::new();
+    if live_workers == 0 {
+        alerts.push(QueueAlert::NoLiveWorkers);
+    }
+    if oldest_wait.is_some_and(|wait| wait > config.oldest_wait_alert_after) {
+        alerts.push(QueueAlert::OldestWaitExceeded);
+    }
+    if recent_worker_starts >= config.restart_loop_threshold
+        && (recent_dead_workers > 0 || recent_worker_starts > live_workers + 1)
+    {
+        alerts.push(QueueAlert::RestartLoop);
+    }
+    alerts
+}
+
+/// キューごとの状態を読む（既定の判定設定）。
 pub async fn queue_health(
     pool: &PgPool,
     stale_after: Duration,
 ) -> Result<Vec<QueueHealth>, sqlx::Error> {
-    let stale_secs = stale_after.as_secs_f64();
+    queue_health_with_config(
+        pool,
+        &QueueHealthConfig::new(
+            stale_after,
+            Duration::from_secs(common::settings::DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS),
+        ),
+        &[],
+    )
+    .await
+}
 
-    let workers: Vec<(String, i64, Option<f64>)> = sqlx::query_as(
+/// キューごとの状態とアラートを読む。
+///
+/// `expected_queues` に渡したキューは、ワーカーもジョブも 1 件も無くても
+/// `live_workers = 0`（`no_live_workers`）として返す。runner が一度も起動していない
+/// 初期状態を「行が無いので表示されない」で見逃さないため。
+///
+/// 詰まりへの対処はこの値を見る人と外形監視に任せる。滞留は「ワーカーが詰まって
+/// いる」場合と「単に混んでいる」場合を区別できず、混雑を障害と誤認して
+/// 再起動すると、孤児の再投入で `attempts` を消費して事態を悪化させる。
+pub async fn queue_health_with_config(
+    pool: &PgPool,
+    config: &QueueHealthConfig,
+    expected_queues: &[&str],
+) -> Result<Vec<QueueHealth>, sqlx::Error> {
+    let stale_secs = config.stale_after.as_secs_f64();
+    let window_secs = config.restart_window.as_secs_f64();
+
+    // (queue, live, newest age, recent starts, recent dead)
+    type WorkerRow = (String, i64, Option<f64>, i64, i64);
+    let workers: Vec<WorkerRow> = sqlx::query_as(
         "SELECT worker_type, \
                 count(*) FILTER (WHERE EXTRACT(EPOCH FROM (NOW() - last_seen)) <= $1), \
-                EXTRACT(EPOCH FROM (NOW() - max(last_seen)))::float8 \
+                EXTRACT(EPOCH FROM (NOW() - max(last_seen)))::float8, \
+                count(*) FILTER (WHERE EXTRACT(EPOCH FROM (NOW() - started_at)) <= $2), \
+                count(*) FILTER (WHERE EXTRACT(EPOCH FROM (NOW() - started_at)) <= $2 \
+                                   AND EXTRACT(EPOCH FROM (NOW() - last_seen)) > $1) \
          FROM apalis.workers GROUP BY worker_type",
     )
     .bind(stale_secs)
+    .bind(window_secs)
     .fetch_all(pool)
     .await?;
 
-    let jobs: Vec<(String, i64, Option<f64>)> = sqlx::query_as(
-        "SELECT job_type, count(*), \
-                EXTRACT(EPOCH FROM (NOW() - min(run_at)))::float8 \
-         FROM apalis.jobs WHERE status = 'Pending' AND attempts = 0 \
+    // (queue, waiting, oldest wait, running)
+    type JobRow = (String, i64, Option<f64>, i64);
+    let jobs: Vec<JobRow> = sqlx::query_as(
+        "SELECT job_type, \
+                count(*) FILTER (WHERE (status = 'Pending' \
+                                        OR (status = 'Failed' AND attempts < max_attempts)) \
+                                   AND run_at <= NOW()), \
+                EXTRACT(EPOCH FROM (NOW() - min(run_at) FILTER (WHERE (status = 'Pending' \
+                                        OR (status = 'Failed' AND attempts < max_attempts)) \
+                                   AND run_at <= NOW())))::float8, \
+                count(*) FILTER (WHERE status = 'Running') \
+         FROM apalis.jobs \
+         WHERE status IN ('Pending', 'Failed', 'Running') \
          GROUP BY job_type",
     )
     .fetch_all(pool)
     .await?;
 
-    let mut queues: Vec<String> = workers.iter().map(|(queue, _, _)| queue.clone()).collect();
-    for (queue, _, _) in &jobs {
-        if !queues.contains(queue) {
-            queues.push(queue.clone());
+    let mut queues: Vec<String> = workers.iter().map(|row| row.0.clone()).collect();
+    for name in jobs
+        .iter()
+        .map(|row| row.0.as_str())
+        .chain(expected_queues.iter().copied())
+    {
+        if !queues.iter().any(|queue| queue == name) {
+            queues.push(name.to_string());
         }
     }
     queues.sort();
 
+    let age = |secs: Option<f64>| secs.map(|secs| Duration::from_secs_f64(secs.max(0.0)));
+
     Ok(queues
         .into_iter()
         .map(|queue| {
-            let worker = workers.iter().find(|(name, _, _)| name == &queue);
-            let job = jobs.iter().find(|(name, _, _)| name == &queue);
+            let worker = workers.iter().find(|row| row.0 == queue);
+            let job = jobs.iter().find(|row| row.0 == queue);
+            let live_workers = worker.map_or(0, |row| row.1);
+            let recent_worker_starts = worker.map_or(0, |row| row.3);
+            let recent_dead = worker.map_or(0, |row| row.4);
+            let waiting_jobs = job.map_or(0, |row| row.1);
+            let oldest_wait = if waiting_jobs > 0 {
+                age(job.and_then(|row| row.2))
+            } else {
+                None
+            };
             QueueHealth {
-                live_workers: worker.map_or(0, |(_, count, _)| *count),
-                newest_heartbeat_age: worker
-                    .and_then(|(_, _, age)| *age)
-                    .map(|secs| Duration::from_secs_f64(secs.max(0.0))),
-                waiting_jobs: job.map_or(0, |(_, count, _)| *count),
-                oldest_wait: job
-                    .and_then(|(_, _, age)| *age)
-                    .map(|secs| Duration::from_secs_f64(secs.max(0.0))),
+                alerts: queue_alerts(
+                    config,
+                    live_workers,
+                    oldest_wait,
+                    recent_worker_starts,
+                    recent_dead,
+                ),
+                live_workers,
+                newest_heartbeat_age: age(worker.and_then(|row| row.2)),
+                waiting_jobs,
+                oldest_wait,
+                running_jobs: job.map_or(0, |row| row.3),
+                recent_worker_starts,
                 queue,
             }
         })
@@ -395,6 +522,49 @@ mod tests {
         ));
         // 監視対象が無い状態を「全部新しい」と誤解しない。
         assert!(!all_fresh(&[], stale_after));
+    }
+
+    fn alert_config() -> QueueHealthConfig {
+        QueueHealthConfig::new(Duration::from_secs(180), Duration::from_secs(300))
+    }
+
+    /// 消費者 0 台と待ち時間の超過は、それぞれ独立に立つ。
+    #[test]
+    fn no_live_workers_and_oldest_wait_are_reported_independently() {
+        let config = alert_config();
+        assert_eq!(
+            queue_alerts(&config, 0, None, 0, 0),
+            vec![QueueAlert::NoLiveWorkers]
+        );
+        assert!(queue_alerts(&config, 1, Some(Duration::from_secs(300)), 1, 0).is_empty());
+        assert_eq!(
+            queue_alerts(&config, 1, Some(Duration::from_secs(301)), 1, 0),
+            vec![QueueAlert::OldestWaitExceeded]
+        );
+    }
+
+    /// 正常な複数 replica の同時起動は再起動ループと見なさない。
+    #[test]
+    fn simultaneous_replica_starts_are_not_a_restart_loop() {
+        let config = alert_config();
+        assert!(queue_alerts(&config, 3, None, 3, 0).is_empty());
+        assert!(queue_alerts(&config, 2, None, 3, 0).is_empty());
+    }
+
+    /// 窓内に起動を繰り返し、死んだ行があるか生存数を大きく超えたら再起動ループ。
+    #[test]
+    fn repeated_starts_with_dead_workers_are_a_restart_loop() {
+        let config = alert_config();
+        assert_eq!(
+            queue_alerts(&config, 1, None, 3, 2),
+            vec![QueueAlert::RestartLoop]
+        );
+        assert_eq!(
+            queue_alerts(&config, 1, None, 3, 0),
+            vec![QueueAlert::RestartLoop]
+        );
+        // 起動回数が閾値未満なら、死んだ行があってもループとは言えない。
+        assert!(queue_alerts(&config, 1, None, 2, 1).is_empty());
     }
 
     /// 閾値は環境変数で上書きできる。検証付きの入口では不正値を拒否する。

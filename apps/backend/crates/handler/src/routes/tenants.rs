@@ -27,6 +27,15 @@ pub fn routes() -> OpenApiRouter<AppState> {
                 )),
         )
         .nest(
+            "/{tenant_id}/runners",
+            OpenApiRouter::<AppState>::new()
+                .routes(routes!(
+                    crate::handlers::runners::list_tenant_runners,
+                    crate::handlers::runners::create_tenant_runner
+                ))
+                .routes(routes!(crate::handlers::runners::revoke_tenant_runner)),
+        )
+        .nest(
             "/{tenant_id}/projects",
             OpenApiRouter::<AppState>::new().routes(routes!(
                 crate::handlers::projects::list_projects,

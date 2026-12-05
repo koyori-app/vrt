@@ -24,7 +24,7 @@ use apalis_postgres::{Config, PgPool, PgTaskId, PostgresStorage};
 use sea_orm::prelude::Uuid;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use entity::{
@@ -134,8 +134,16 @@ pub struct RenderBuildJob {
 /// （通知型は起動前に投入されたジョブを取りこぼすためポーリング型を使う）。
 pub type RenderBuildStorage = PostgresStorage<RenderBuildJob>;
 
+/// 先行取得（`buffer_size`）は同時実行数と同じ 1 件に絞る。
+///
+/// apalis の既定（10 件）だと 1 台が複数のジョブを `Queued` でロックしてプロセス内に
+/// 溜め込む。2 台目の runner は遊休し、SIGTERM で溜め込んだ未着手ジョブが孤児回収
+/// （300 秒）まで止まったうえ `attempts` を消費する。
 pub fn build_storage_for_queue(pool: &PgPool, queue: &str) -> RenderBuildStorage {
-    PostgresStorage::new_with_config(pool, &Config::new(queue))
+    PostgresStorage::new_with_config(
+        pool,
+        &Config::new(queue).set_buffer_size(WORKER_CONCURRENCY),
+    )
 }
 
 pub fn build_storage(pool: &PgPool) -> RenderBuildStorage {
@@ -190,44 +198,108 @@ pub async fn process(
                 failure_code,
                 "render build job failed"
             );
-            // 失敗理由を成果物のログにも 1 行残す（UI/CI から追える）。
-            service::build_logs::append(
+            record_render_failure(
                 &state.db,
+                &state.storage,
+                &state.github_status_storage,
+                state.storage_min_retention_days,
                 build_id,
-                LogLevel::Error,
-                format!("render failed: {}", truncate(&err.to_string(), 2000)),
-            )
-            .await
-            .map_err(|e| -> BoxDynError { format!("append render failure log: {e}").into() })?;
-            let build = service::builds::get_build(&state.db, build_id)
-                .await
-                .map_err(|e| -> BoxDynError { format!("reload build {build_id}: {e}").into() })?;
-            service::builds::mark_failed(
-                &state.db,
-                build,
-                truncate(&err.to_string(), 2000),
+                &err.to_string(),
                 failure_origin,
                 failure_code,
             )
             .await
-            .map_err(|e| -> BoxDynError { format!("mark build {build_id} failed: {e}").into() })?;
-
-            // レンダリング失敗もビルドの終端なので GitHub にステータスを返す。
-            crate::github_status::enqueue_best_effort(&state.github_status_storage, build_id).await;
-
-            // 終端（failed）に落ちたので保持数超過分を掃除する（ベストエフォート）。
-            if let Ok(build) = service::builds::get_build(&state.db, build_id).await {
-                service::builds::prune_project_builds_best_effort(
-                    &state.db,
-                    &state.storage,
-                    build.project_id,
-                    state.storage_min_retention_days,
-                )
-                .await;
-            }
+            .map_err(|e| -> BoxDynError { e.to_string().into() })?;
             Ok(())
         }
     }
+}
+
+/// レンダリングの失敗をビルドへ確定させる（内部 worker と外部 runner の `/fail` 共通）。
+///
+/// 失敗理由をビルドログへ 1 行残し、ビルドを `failed` に落とし、GitHub status の
+/// 更新を投入し、保持数超過分を掃除する。自動リトライはしない。
+#[allow(clippy::too_many_arguments)]
+pub async fn record_render_failure(
+    db: &sea_orm::DatabaseConnection,
+    storage: &Arc<dyn service::storage::StorageBackend>,
+    github_status_storage: &crate::GithubStatusStorage,
+    storage_min_retention_days: u32,
+    build_id: Uuid,
+    message: &str,
+    failure_origin: BuildFailureOrigin,
+    failure_code: &str,
+) -> Result<(), anyhow::Error> {
+    mark_render_failed(db, build_id, message, failure_origin, failure_code).await?;
+    after_render_failure(
+        db,
+        storage,
+        github_status_storage,
+        storage_min_retention_days,
+        build_id,
+    )
+    .await;
+    Ok(())
+}
+
+/// 失敗ログの 1 行とビルドの `failed` 化（外部 runner の `/fail` はリースと同じトランザクションで行う）。
+pub async fn mark_render_failed<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    build_id: Uuid,
+    message: &str,
+    failure_origin: BuildFailureOrigin,
+    failure_code: &str,
+) -> Result<(), anyhow::Error> {
+    // 失敗理由を成果物のログにも 1 行残す（UI/CI から追える）。
+    service::build_logs::append(
+        db,
+        build_id,
+        LogLevel::Error,
+        format!("render failed: {}", truncate(message, 2000)),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("append render failure log: {e}"))?;
+    let build = service::builds::get_build(db, build_id)
+        .await
+        .map_err(|e| anyhow::anyhow!("reload build {build_id}: {e}"))?;
+    service::builds::mark_failed(
+        db,
+        build,
+        truncate(message, 2000),
+        failure_origin,
+        failure_code,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("mark build {build_id} failed: {e}"))?;
+    Ok(())
+}
+
+/// `failed` 確定後の後始末（GitHub status の投入と保持数超過分の掃除。どちらもベストエフォート）。
+pub async fn after_render_failure(
+    db: &sea_orm::DatabaseConnection,
+    storage: &Arc<dyn service::storage::StorageBackend>,
+    github_status_storage: &crate::GithubStatusStorage,
+    storage_min_retention_days: u32,
+    build_id: Uuid,
+) {
+    // レンダリング失敗もビルドの終端なので GitHub にステータスを返す。
+    crate::github_status::enqueue_best_effort(github_status_storage, build_id).await;
+
+    // 終端（failed）に落ちたので保持数超過分を掃除する（ベストエフォート）。
+    if let Ok(build) = service::builds::get_build(db, build_id).await {
+        service::builds::prune_project_builds_best_effort(
+            db,
+            storage,
+            build.project_id,
+            storage_min_retention_days,
+        )
+        .await;
+    }
+}
+
+/// 失敗の分類（外部 runner が `/fail` で送る値）。
+pub fn render_failure_classification(error: &anyhow::Error) -> (BuildFailureOrigin, &'static str) {
+    classify_render_failure(error)
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -275,6 +347,13 @@ async fn run(
         }
     };
 
+    // ビルド全体の上限はここ（claim）から数える。
+    let started_at = tokio::time::Instant::now();
+    // どの runner が claim したかを残す（UI とログから追跡する）。
+    if let Some(runner_name) = &state.runner_name {
+        record_claim(db, build_id, runner_name).await?;
+    }
+
     let storybook_key = build.storybook_key.clone().ok_or_else(|| {
         classified_render_failure(
             BuildFailureOrigin::Vrt,
@@ -285,8 +364,6 @@ async fn run(
 
     let project = service::projects::get_project(db, build.project_id).await?;
 
-    let chromium_path = state.chromium_path.clone();
-
     // リトライ安全性: 前回の途中結果を捨ててからやり直す。
     // （`(build_id, name)` の UNIQUE にぶつかると 2 回目以降が必ず落ちる。）
     screenshots::Entity::delete_many()
@@ -294,90 +371,43 @@ async fn run(
         .exec(db)
         .await?;
 
-    let bytes = service::render::download_bundle(&state.storage, &storybook_key).await?;
-
-    // 一時ディレクトリは TempDir が drop されるときに必ず消える
-    // （成功・失敗・panic のいずれでも）。
-    let workdir = tempfile::Builder::new()
-        .prefix("vrt-storybook-")
-        .tempdir()
-        .map_err(|e| anyhow::anyhow!("create temp dir: {e}"))?;
-
-    let bundle = {
-        let dest = workdir.path().to_path_buf();
-        // 展開は同期 IO + 解凍で CPU バウンド。ワーカーのランタイムを塞がない。
-        tokio::task::spawn_blocking(move || service::render::extract_and_index(&bytes, &dest))
-            .await
-            .map_err(|e| anyhow::anyhow!("bundle extraction task join: {e}"))?
-            .map_err(bundle_failure)?
-    };
-
-    if bundle.stories.is_empty() {
-        return Err(classified_render_failure(
-            BuildFailureOrigin::Test,
-            "storybook_bundle_empty",
-            "storybook bundle contains no stories (only docs entries?)",
-        ));
-    }
-
-    // バンドル展開が終わり、撮影対象のストーリー数が確定した時点で開始行を残す。
-    service::build_logs::append(
-        db,
-        build_id,
-        LogLevel::Info,
-        format!("render started: {} stories", bundle.stories.len()),
+    let bytes = tokio::time::timeout_at(
+        started_at + state.render_build_timeout,
+        service::render::download_bundle(&state.storage, &storybook_key),
     )
-    .await?;
+    .await
+    .map_err(|_| render_timeout_failure(state.render_build_timeout))??;
 
-    // `only_story_ids` が来ているときだけ baseline から name→entry の流用テーブルを作る。
+    // `only_story_ids` が来ているときだけ baseline の名前を流用候補にする。
     // baseline は finalize が照合のうえ固定したもの（`builds.baseline_id`）を使う。
     // ここで最新を引き直すと、finalize〜レンダリングの間に別ビルドが承認された場合に
     // クライアントが差分計画の起点にした baseline と違うものを流用してしまう
     // （compare_build と同じ理由）。固定が無ければ空になり、結果的に全撮影になる。
-    let baseline_entries: HashMap<String, baseline_entries::Model> = match &only_story_ids {
-        Some(_) => {
-            let baseline = match build.baseline_id {
-                Some(id) => Some(service::baselines::get_baseline(db, id).await?),
-                None => None,
-            };
-            let entries = match &baseline {
-                Some(b) => service::baselines::entries(db, b.id).await?,
-                None => Vec::new(),
-            };
-            entries.into_iter().map(|e| (e.name.clone(), e)).collect()
-        }
-        None => HashMap::new(),
+    let baseline_names = if only_story_ids.is_some() {
+        baseline_names_for_build(db, &build).await?
+    } else {
+        HashSet::new()
     };
 
-    tracing::info!(
-        %build_id,
-        stories = bundle.stories.len(),
-        skip_mode = only_story_ids.is_some(),
-        baseline_entries = baseline_entries.len(),
-        "rendering storybook bundle"
-    );
-
-    let server = StaticServer::start(&bundle.root).await?;
-    let base_url = server.base_url();
-
-    let options = render_options_for_project(chromium_path, &project);
-    let renderer = StoryRenderer::launch(options).await?;
-
-    // ブラウザは成功・失敗どちらでも必ず閉じる（`?` で早期 return しない）。
-    let outcome = render_all(
+    let sink = DbRenderSink {
         state,
-        &project,
-        &build,
-        &renderer,
-        &base_url,
-        &bundle,
-        only_story_ids.as_deref(),
-        &baseline_entries,
+        tenant_id: project.tenant_id,
+        project_id: project.id,
+        build_id,
+    };
+    execute_render_pipeline(
+        &sink,
+        RenderPipelineInput {
+            build_id,
+            bundle: bytes,
+            options: render_options_for_project(state.chromium_path.clone(), &project),
+            only_story_ids,
+            baseline_names,
+            timeout: state.render_build_timeout,
+            started_at,
+        },
     )
-    .await;
-    renderer.close().await;
-    drop(server);
-    outcome?;
+    .await?;
 
     let build = service::builds::get_build(db, build_id).await?;
     let build = service::builds::transition(db, build, BuildStatus::Processing).await?;
@@ -394,6 +424,240 @@ async fn run(
     tracing::info!(%build_id, number = build.number, "storybook render finished; compare job enqueued");
 
     Ok(())
+}
+
+/// claim した runner をビルドとビルドログへ記録する（内部・外部 runner 共通）。
+pub async fn record_claim<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    build_id: Uuid,
+    runner_name: &str,
+) -> Result<(), anyhow::Error> {
+    service::builds::set_claimed_by(db, build_id, runner_name.to_string()).await?;
+    service::build_logs::append(
+        db,
+        build_id,
+        LogLevel::Info,
+        format!("render claimed by {runner_name}"),
+    )
+    .await?;
+    Ok(())
+}
+
+/// ビルドに固定された baseline のスクリーンショット名（流用候補）。
+pub async fn baseline_names_for_build<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    build: &entity::builds::Model,
+) -> Result<HashSet<String>, anyhow::Error> {
+    let Some(baseline_id) = build.baseline_id else {
+        return Ok(HashSet::new());
+    };
+    Ok(baseline_entries::Entity::find()
+        .filter(baseline_entries::Column::BaselineId.eq(baseline_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect())
+}
+
+/// レンダリングの成果物（ログ・スクリーンショット）の書き込み先。
+///
+/// 内部 runner は DB とストレージへ直接書き、外部 HTTP runner は API へ送る。
+/// 撮影の手順（[`execute_render_pipeline`]）は両者で共通にする。
+pub trait RenderSink: Sync {
+    fn log(
+        &self,
+        level: LogLevel,
+        line: String,
+    ) -> impl std::future::Future<Output = Result<(), anyhow::Error>> + Send;
+
+    fn store_screenshot(
+        &self,
+        name: common::validation::ScreenshotName,
+        png: Vec<u8>,
+        metadata: serde_json::Value,
+    ) -> impl std::future::Future<Output = Result<(), anyhow::Error>> + Send;
+
+    /// baseline の同名スクリーンショットを流用する（複製はサーバー側で行う）。
+    fn reuse_screenshot(
+        &self,
+        name: common::validation::ScreenshotName,
+        metadata: serde_json::Value,
+    ) -> impl std::future::Future<Output = Result<(), anyhow::Error>> + Send;
+}
+
+/// DB とストレージへ直接書く内部 runner 用の [`RenderSink`]。
+struct DbRenderSink<'a> {
+    state: &'a RenderJobState,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    build_id: Uuid,
+}
+
+impl RenderSink for DbRenderSink<'_> {
+    async fn log(&self, level: LogLevel, line: String) -> Result<(), anyhow::Error> {
+        service::build_logs::append(&self.state.db, self.build_id, level, line).await?;
+        Ok(())
+    }
+
+    async fn store_screenshot(
+        &self,
+        name: common::validation::ScreenshotName,
+        png: Vec<u8>,
+        metadata: serde_json::Value,
+    ) -> Result<(), anyhow::Error> {
+        service::screenshots::store_screenshot_with_metadata(
+            &self.state.db,
+            &self.state.storage,
+            self.tenant_id,
+            self.project_id,
+            self.build_id,
+            name,
+            bytes::Bytes::from(png),
+            Some(metadata),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn reuse_screenshot(
+        &self,
+        name: common::validation::ScreenshotName,
+        metadata: serde_json::Value,
+    ) -> Result<(), anyhow::Error> {
+        service::screenshots::reuse_baseline_screenshot_for_build(
+            &self.state.db,
+            &self.state.storage,
+            self.build_id,
+            name,
+            metadata,
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// [`execute_render_pipeline`] の入力。
+pub struct RenderPipelineInput {
+    pub build_id: Uuid,
+    /// Storybook バンドル（zip）のバイト列。
+    pub bundle: Vec<u8>,
+    pub options: RenderOptions,
+    pub only_story_ids: Option<Vec<String>>,
+    /// 流用候補となる baseline のスクリーンショット名。
+    pub baseline_names: HashSet<String>,
+    /// 1 ビルドの上限（`RENDER_BUILD_TIMEOUT_SECS`）。`started_at` から数える。
+    pub timeout: std::time::Duration,
+    /// claim した時刻。バンドルの取得もこの上限に含める（呼び出し側が
+    /// `started_at + timeout` で取得を打ち切る）。
+    pub started_at: tokio::time::Instant,
+}
+
+pub(crate) fn render_timeout_failure(timeout: std::time::Duration) -> anyhow::Error {
+    classified_render_failure(
+        BuildFailureOrigin::Vrt,
+        "render_timeout",
+        format!(
+            "render build timed out after {}s (RENDER_BUILD_TIMEOUT_SECS)",
+            timeout.as_secs()
+        ),
+    )
+}
+
+/// バンドルを展開して全 story を撮影し、成果物を `sink` へ書く。
+///
+/// 全体を `input.timeout` で打ち切る。成功・失敗・期限切れのいずれでも Chromium を
+/// [`StoryRenderer::close_bounded`] で回収し、静的サーバーと一時ディレクトリを破棄する。
+/// 期限切れは `Vrt` / `render_timeout` の分類済み失敗として返し、呼び出し側は
+/// 自動リトライせずビルドを `failed` に確定させる。
+pub async fn execute_render_pipeline<S: RenderSink>(
+    sink: &S,
+    input: RenderPipelineInput,
+) -> Result<(), anyhow::Error> {
+    let RenderPipelineInput {
+        build_id,
+        bundle: bytes,
+        options,
+        only_story_ids,
+        baseline_names,
+        timeout,
+        started_at,
+    } = input;
+    let deadline = started_at + timeout;
+
+    // 一時ディレクトリは TempDir が drop されるときに必ず消える
+    // （成功・失敗・panic のいずれでも）。
+    let workdir = tempfile::Builder::new()
+        .prefix("vrt-storybook-")
+        .tempdir()
+        .map_err(|e| anyhow::anyhow!("create temp dir: {e}"))?;
+
+    let bundle = {
+        let dest = workdir.path().to_path_buf();
+        // 展開は同期 IO + 解凍で CPU バウンド。ワーカーのランタイムを塞がない。
+        let extraction =
+            tokio::task::spawn_blocking(move || service::render::extract_and_index(&bytes, &dest));
+        tokio::time::timeout_at(deadline, extraction)
+            .await
+            .map_err(|_| render_timeout_failure(timeout))?
+            .map_err(|e| anyhow::anyhow!("bundle extraction task join: {e}"))?
+            .map_err(bundle_failure)?
+    };
+
+    if bundle.stories.is_empty() {
+        return Err(classified_render_failure(
+            BuildFailureOrigin::Test,
+            "storybook_bundle_empty",
+            "storybook bundle contains no stories (only docs entries?)",
+        ));
+    }
+
+    // バンドル展開が終わり、撮影対象のストーリー数が確定した時点で開始行を残す。
+    tokio::time::timeout_at(
+        deadline,
+        sink.log(
+            LogLevel::Info,
+            format!("render started: {} stories", bundle.stories.len()),
+        ),
+    )
+    .await
+    .map_err(|_| render_timeout_failure(timeout))??;
+
+    tracing::info!(
+        %build_id,
+        stories = bundle.stories.len(),
+        skip_mode = only_story_ids.is_some(),
+        baseline_entries = baseline_names.len(),
+        "rendering storybook bundle"
+    );
+
+    let server = StaticServer::start(&bundle.root).await?;
+    let base_url = server.base_url();
+
+    let renderer = tokio::time::timeout_at(deadline, StoryRenderer::launch(options))
+        .await
+        .map_err(|_| render_timeout_failure(timeout))??;
+
+    // ブラウザは成功・失敗・期限切れのどれでも必ず閉じる（`?` で早期 return しない）。
+    let outcome = tokio::time::timeout_at(
+        deadline,
+        render_all(
+            sink,
+            build_id,
+            &renderer,
+            &base_url,
+            &bundle,
+            only_story_ids.as_deref(),
+            &baseline_names,
+        ),
+    )
+    .await;
+    renderer
+        .close_bounded(service::render::browser::CLOSE_TIMEOUT)
+        .await;
+    drop(server);
+    drop(workdir);
+    outcome.map_err(|_| render_timeout_failure(timeout))?
 }
 
 /// project 設定から [`RenderOptions`] を組む。
@@ -467,7 +731,6 @@ enum StoryTaskResult {
         story_id: String,
         title: String,
         screenshot_name: common::validation::ScreenshotName,
-        png: Vec<u8>,
     },
     Failed {
         position: usize,
@@ -480,20 +743,17 @@ enum StoryTaskResult {
     },
 }
 
-/// 1 story をレンダリング、または baseline から読み出す。
+/// 1 story をレンダリングするか、baseline からの流用に回す。
 ///
 /// この関数自体は build の集計行や screenshot 行を書かないため、
 /// 呼び出し側の [`tokio::try_join!`] で安全に 2 件まで並列実行できる。
-#[allow(clippy::too_many_arguments)]
 async fn process_story(
-    state: &RenderJobState,
     renderer: &StoryRenderer,
     base_url: &str,
     story: &service::render::Story,
     position: usize,
     only_set: Option<&HashSet<&str>>,
     baseline_names: &HashSet<&str>,
-    baseline_entries: &HashMap<String, baseline_entries::Model>,
 ) -> Result<StoryTaskResult, anyhow::Error> {
     let screenshot_name = match parse_screenshot_name(&story.id, &story.screenshot_name()) {
         Ok(name) => name,
@@ -532,24 +792,12 @@ async fn process_story(
             }),
             Err(error) => Err(anyhow::anyhow!("render story `{}`: {error}", story.id)),
         },
-        StoryAction::Reuse => {
-            let entry = baseline_entries.get(&screenshot_name_str).ok_or_else(|| {
-                anyhow::anyhow!("baseline entry for `{screenshot_name}` disappeared during reuse")
-            })?;
-            let png = service::screenshots::read_all(&state.storage, &entry.storage_key)
-                .await
-                .map_err(|error| {
-                    anyhow::anyhow!("download baseline for `{screenshot_name}`: {error}")
-                })?;
-
-            Ok(StoryTaskResult::Reused {
-                position,
-                story_id: story.id.clone(),
-                title: story.title.clone(),
-                screenshot_name,
-                png,
-            })
-        }
+        StoryAction::Reuse => Ok(StoryTaskResult::Reused {
+            position,
+            story_id: story.id.clone(),
+            title: story.title.clone(),
+            screenshot_name,
+        }),
     }
 }
 
@@ -577,11 +825,8 @@ struct RenderTallies {
 ///
 /// `retry_queue` が `Some` のとき（1 巡目）は、リトライ対象の失敗を確定させず
 /// position を積んで警告ログだけ残す。`None`（2 巡目）では失敗として確定する。
-#[allow(clippy::too_many_arguments)]
-async fn persist_story_result(
-    state: &RenderJobState,
-    project: &entity::projects::Model,
-    build: &entity::builds::Model,
+async fn persist_story_result<S: RenderSink>(
+    sink: &S,
     mark_reused_flag: bool,
     total: usize,
     result: StoryTaskResult,
@@ -610,9 +855,7 @@ async fn persist_story_result(
                     .or_insert((0usize, story_id.clone()));
                 entry.0 += 1;
                 if entry.0 == 1 {
-                    service::build_logs::append(
-                        &state.db,
-                        build.id,
+                    sink.log(
                         LogLevel::Warn,
                         font_warning_log_line(position, total, &story_id, warning),
                     )
@@ -635,22 +878,16 @@ async fn persist_story_result(
                 })
             };
 
-            service::screenshots::store_screenshot_with_metadata(
-                &state.db,
-                &state.storage,
-                project.tenant_id,
-                project.id,
-                build.id,
-                screenshot_name,
-                bytes::Bytes::from(png),
-                Some(metadata),
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("store screenshot for story `{story_id}`: {e}"))?;
+            sink.store_screenshot(screenshot_name, png, metadata)
+                .await
+                // 利用者に見せるのは `Display` なので、原因も文に含める。元の型は連鎖に残す
+                // （外部 runner が通信の失敗を見分ける）。
+                .map_err(|e| {
+                    let message = format!("store screenshot for story `{story_id}`: {e}");
+                    e.context(message)
+                })?;
             tallies.rendered += 1;
-            service::build_logs::append(
-                &state.db,
-                build.id,
+            sink.log(
                 LogLevel::Info,
                 format!("rendered {position}/{total} {story_id}"),
             )
@@ -661,7 +898,6 @@ async fn persist_story_result(
             story_id,
             title,
             screenshot_name,
-            png,
         } => {
             let metadata = serde_json::json!({
                 "story_id": &story_id,
@@ -669,22 +905,14 @@ async fn persist_story_result(
                 "reused": true,
             });
 
-            service::screenshots::store_screenshot_with_metadata(
-                &state.db,
-                &state.storage,
-                project.tenant_id,
-                project.id,
-                build.id,
-                screenshot_name,
-                bytes::Bytes::from(png),
-                Some(metadata),
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("store reused screenshot for story `{story_id}`: {e}"))?;
+            sink.reuse_screenshot(screenshot_name, metadata)
+                .await
+                .map_err(|e| {
+                    let message = format!("store reused screenshot for story `{story_id}`: {e}");
+                    e.context(message)
+                })?;
             tallies.reused += 1;
-            service::build_logs::append(
-                &state.db,
-                build.id,
+            sink.log(
                 LogLevel::Info,
                 format!("reused {position}/{total} {story_id}"),
             )
@@ -699,9 +927,7 @@ async fn persist_story_result(
                 // 失敗として確定させず、2 巡目（直列リトライ）へ回す。
                 // 撮影ホストの負荷で play・描画が時間内に進まなかった失敗は、
                 // 並走ページの居ない直列実行なら通ることがある。
-                service::build_logs::append(
-                    &state.db,
-                    build.id,
+                sink.log(
                     LogLevel::Warn,
                     format!(
                         "story failed {position}/{total} {} (will retry serially): {}",
@@ -711,9 +937,7 @@ async fn persist_story_result(
                 .await?;
                 queue.push(position);
             } else {
-                service::build_logs::append(
-                    &state.db,
-                    build.id,
+                sink.log(
                     LogLevel::Error,
                     format!(
                         "story failed {position}/{total} {}: {}",
@@ -773,21 +997,19 @@ async fn persist_story_result(
 /// 全体のレンダリング時間を概ね `ceil(stories / 2) × story_timeout` に抑える。
 /// 直列リトライはリトライ対象 1 件につき最大 `story_timeout` を上乗せする
 /// （各 story 高々 1 回で、全滅時も `stories × story_timeout` が上限）。
-#[allow(clippy::too_many_arguments)]
-async fn render_all(
-    state: &RenderJobState,
-    project: &entity::projects::Model,
-    build: &entity::builds::Model,
+async fn render_all<S: RenderSink>(
+    sink: &S,
+    build_id: Uuid,
     renderer: &StoryRenderer,
     base_url: &str,
     bundle: &service::render::ExtractedBundle,
     only_story_ids: Option<&[String]>,
-    baseline_entries: &HashMap<String, baseline_entries::Model>,
+    baseline_names: &HashSet<String>,
 ) -> Result<(), anyhow::Error> {
     // 撮影対象 ID と baseline 名を借用のハッシュ集合にしておく（ループ内で使い回す）。
     let only_set: Option<HashSet<&str>> =
         only_story_ids.map(|ids| ids.iter().map(String::as_str).collect());
-    let baseline_names: HashSet<&str> = baseline_entries.keys().map(String::as_str).collect();
+    let baseline_names: HashSet<&str> = baseline_names.iter().map(String::as_str).collect();
 
     let mut tallies = RenderTallies::default();
     // 1 巡目で story 固有の描画失敗になった story の position（1 始まり）。
@@ -802,26 +1024,22 @@ async fn render_all(
     let mut stories = bundle.stories.iter().enumerate();
     while let Some((idx, story)) = stories.next() {
         let first = process_story(
-            state,
             renderer,
             base_url,
             story,
             idx + 1,
             only_set.as_ref(),
             &baseline_names,
-            baseline_entries,
         );
 
         let batch = if let Some((second_idx, second_story)) = stories.next() {
             let second = process_story(
-                state,
                 renderer,
                 base_url,
                 second_story,
                 second_idx + 1,
                 only_set.as_ref(),
                 &baseline_names,
-                baseline_entries,
             );
             let (first, second) = tokio::try_join!(first, second)?;
             vec![first, second]
@@ -831,9 +1049,7 @@ async fn render_all(
 
         for result in batch {
             persist_story_result(
-                state,
-                project,
-                build,
+                sink,
                 only_set.is_some(),
                 total,
                 result,
@@ -853,27 +1069,15 @@ async fn render_all(
     for position in std::mem::take(&mut retry_positions) {
         let story = &bundle.stories[position - 1];
         let result = process_story(
-            state,
             renderer,
             base_url,
             story,
             position,
             only_set.as_ref(),
             &baseline_names,
-            baseline_entries,
         )
         .await?;
-        persist_story_result(
-            state,
-            project,
-            build,
-            only_set.is_some(),
-            total,
-            result,
-            &mut tallies,
-            None,
-        )
-        .await?;
+        persist_story_result(sink, only_set.is_some(), total, result, &mut tallies, None).await?;
     }
 
     tallies
@@ -889,9 +1093,7 @@ async fn render_all(
     // 全てを言い尽くしており、集計行は出さない）。
     for (warning, (count, first_story)) in &tallies.font_warning_counts {
         if *count > 1 {
-            service::build_logs::append(
-                &state.db,
-                build.id,
+            sink.log(
                 LogLevel::Warn,
                 font_warning_summary_line(*count, first_story, warning),
             )
@@ -903,9 +1105,7 @@ async fn render_all(
     let reused = tallies.reused;
 
     // 完了サマリ。撮影・流用・失敗の内訳を 1 行で残す。
-    service::build_logs::append(
-        &state.db,
-        build.id,
+    sink.log(
         LogLevel::Info,
         format!(
             "render complete: rendered {rendered} reused {reused} failed {}",
@@ -915,7 +1115,7 @@ async fn render_all(
     .await?;
 
     tracing::info!(
-        build_id = %build.id,
+        %build_id,
         rendered,
         reused,
         failed = story_failures.len(),

@@ -187,3 +187,29 @@ impl FromRequestParts<AppState> for CurrentUser {
         Ok(CurrentUser(user))
     }
 }
+
+/// 外部 runner（`Authorization: Bearer rnr_...`）。`/v1/runner/*` 専用。
+///
+/// 未失効の runner トークンだけを通す。PAT（`pat_`）やセッション Cookie は 401。
+/// 逆に [`AuthUser`] / [`CurrentUser`] は `rnr_` を通さない（PAT として照合に失敗する）。
+pub struct RunnerAuth {
+    pub runner: entity::render_runners::Model,
+}
+
+impl FromRequestParts<AppState> for RunnerAuth {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = bearer_token_from_parts(parts).ok_or(AppError::Unauthorized)?;
+        let runner = service::runners::authenticate_runner_token(
+            &state.db,
+            &state.settings.personal_token_secret,
+            &token,
+        )
+        .await?;
+        Ok(RunnerAuth { runner })
+    }
+}

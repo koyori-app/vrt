@@ -354,6 +354,11 @@ function BuildReview({
         <span className="text-xs text-muted-foreground">
           {formatDate(build.created_at, i18n.language)}
         </span>
+        {build.claimed_by ? (
+          <span className="text-xs break-all text-muted-foreground">
+            {t("build.claimedBy", { runner: build.claimed_by })}
+          </span>
+        ) : null}
         <div className="flex-1" />
         {build.mode === "storybook" && build.storybook_uploaded ? (
           // The uploaded Storybook loads assets relative to this backend prefix.

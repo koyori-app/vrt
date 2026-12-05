@@ -11,6 +11,8 @@ pub mod comparisons;
 pub mod github;
 pub mod personal_tokens;
 pub mod projects;
+pub mod runner;
+pub mod runners;
 pub mod screenshots;
 pub mod tenants;
 pub mod users;
@@ -30,6 +32,8 @@ pub fn create_routes() -> OpenApiRouter<AppState> {
             .nest("/screenshots", screenshots::routes())
             .nest("/personal_tokens", personal_tokens::routes())
             .nest("/projects", projects::routes())
+            .nest("/runner", runner::routes())
+            .nest("/runners", runners::routes())
             .nest("/tenants", tenants::routes())
             .nest("/users", users::routes()),
     )

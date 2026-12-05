@@ -2014,6 +2014,8 @@ async fn processing_storybook_build_recovers_compare_handoff_idempotently() {
         storage: fx.app.state.storage.clone(),
         github_status_storage: fx.app.state.github_status_storage.clone(),
         compare_build_storage: compare_storage,
+        render_build_timeout: std::time::Duration::from_secs(60),
+        runner_name: None,
     };
     let task_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
         .parse()
@@ -2199,5 +2201,131 @@ async fn a_story_failing_twice_still_fails_the_build() {
             && l.message.contains("broken--always")
             && l.message.starts_with("story failed")),
         "the second failure must be recorded as the final error: {logs:?}"
+    );
+}
+
+/// Storybook のチャンネルは出すが `storyRendered` を出さない iframe（story ごとに 30 秒待つ）。
+const NEVER_RENDERED_IFRAME: &str = r#"<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<div id="storybook-root"></div>
+<script>
+  window.__STORYBOOK_ADDONS_CHANNEL__ = { on: function () {}, emit: function () {} };
+</script>
+</body>
+</html>"#;
+
+/// **1 ビルドの最大レンダリング時間（`RENDER_BUILD_TIMEOUT_SECS`）を超えたら**、
+/// Chromium を閉じて自動リトライせずに `failed`（`vrt` / `render_timeout`）へ確定し、
+/// 手動の Retry では再実行できること。
+///
+/// 上限が無いと、story ごとの 30 秒待ちと直列リトライを積み上げて走り続け、
+/// `story_timeout` で落ちるまで（この fixture で 2 分）停止猶予を食い潰す。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_over_the_render_timeout_fails_once_without_auto_retry() {
+    if !chromium_or_skip("a_build_over_the_render_timeout_fails_once_without_auto_retry") {
+        return;
+    }
+    let fx = setup_with_options(TestAppOptions {
+        without_render_worker: true,
+        ..TestAppOptions::default()
+    })
+    .await;
+    let build = fx.create_storybook_build("timeout1").await;
+    let build_id = build_id_of(&build);
+    assert_eq!(
+        fx.upload_bundle(
+            build_id,
+            bundle_zip_with_files(INDEX_JSON, NEVER_RENDERED_IFRAME)
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(fx.finalize(build_id).await.status(), StatusCode::OK);
+
+    let mut state =
+        backend::server::render_job_state_from(&fx.app.state).expect("chromium configured");
+    state.render_build_timeout = Duration::from_secs(2);
+    let (_stop, shutdown) = tokio::sync::watch::channel(false);
+    let started = std::time::Instant::now();
+    let worker = backend::server::spawn_render_build_worker_with_state(
+        fx.app.state.render_build_storage.clone(),
+        state,
+        shutdown,
+    );
+
+    let build = fx.wait_for_terminal(build_id).await;
+    assert_eq!(build["status"].as_str(), Some("failed"), "{build}");
+    assert_eq!(build["failure_origin"].as_str(), Some("vrt"), "{build}");
+    assert_eq!(
+        build["failure_code"].as_str(),
+        Some("render_timeout"),
+        "{build}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(25),
+        "the render must stop at the build timeout, not at a story timeout ({:?})",
+        started.elapsed()
+    );
+    let logs = fx.build_logs(build_id).await;
+    assert!(
+        logs.iter()
+            .any(|log| log.message.starts_with("render failed:")
+                && log.message.contains("timed out")),
+        "{:?}",
+        logs.iter().map(|l| &l.message).collect::<Vec<_>>()
+    );
+
+    // ジョブは完了扱い（apalis の自動リトライに回さない）。ビルドの `failed` 化の後に
+    // apalis が ack するので、ack を少し待つ。
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    let ack_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        let row = fx
+            .app
+            .state
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT status, attempts FROM apalis.jobs \
+                 WHERE job_type = $1 AND convert_from(job, 'UTF8')::jsonb ->> 'build_id' = $2",
+                vec![
+                    fx.app
+                        .state
+                        .render_build_storage
+                        .config()
+                        .queue()
+                        .to_string()
+                        .into(),
+                    build_id.to_string().into(),
+                ],
+            ))
+            .await
+            .unwrap()
+            .expect("render job row");
+        let status: String = row.try_get("", "status").unwrap();
+        if status != "Running" || std::time::Instant::now() >= ack_deadline {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(
+        status, "Done",
+        "a timed-out build is not retried automatically"
+    );
+
+    worker.handle.abort();
+    let res = fx
+        .app
+        .post_json(&format!("/v1/builds/{build_id}/retry"), json!({}))
+        .await;
+    assert_eq!(res.status(), StatusCode::OK, "manual retry is allowed");
+    let retried: Value = res.json().await.unwrap();
+    assert_eq!(retried["status"].as_str(), Some("queued"));
+    assert!(
+        retried["claimed_by"].is_null(),
+        "retry clears the previous claim"
     );
 }

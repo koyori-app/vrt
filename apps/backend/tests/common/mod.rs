@@ -498,6 +498,21 @@ pub struct TestAppOptions {
     pub test_login: bool,
     /// Storybook 受付可否をテストごとに明示する。`None` は通常設定のまま。
     pub storybook_render_enabled: Option<bool>,
+    /// API プロセス内の render worker を起動しない（外部 runner だけで回す試験用）。
+    pub without_render_worker: bool,
+    /// この TestApp の OAuth ユーザーを `ADMIN_USERS`（サービス管理者）に入れる。
+    pub oauth_user_is_service_admin: bool,
+}
+
+/// 接続は使い回さない。本文を読み切らずに返す応答（重複アップロードの 409 など）の後、
+/// サーバーは `Connection: close` なしで接続を閉じることがあり、次の要求が失敗する。
+fn new_client() -> Client {
+    Client::builder()
+        .cookie_store(true)
+        .redirect(Policy::none())
+        .pool_max_idle_per_host(0)
+        .build()
+        .expect("reqwest client")
 }
 
 pub struct TestApp {
@@ -557,6 +572,9 @@ impl TestApp {
         if let Some(enabled) = options.storybook_render_enabled {
             settings.storybook_render_enabled_override = Some(enabled);
         }
+        settings.admin_users = options
+            .oauth_user_is_service_admin
+            .then(|| format!("{TEST_PROVIDER}:{}", provider.user_id));
 
         // GitHub App は「設定されていれば有効」。既定（`TestApp::new`）では未設定のまま
         // 起動して、連携が無効なときにフローが壊れないことも同時に確かめる。
@@ -667,13 +685,11 @@ impl TestApp {
         backend::server::spawn_compare_build_worker(&state, worker_shutdown_rx.clone());
         backend::server::spawn_github_status_worker(&state, worker_shutdown_rx.clone());
         backend::server::spawn_github_webhook_worker(&state, worker_shutdown_rx.clone());
-        backend::server::spawn_render_build_worker(&state, worker_shutdown_rx);
+        if !options.without_render_worker {
+            backend::server::spawn_render_build_worker(&state, worker_shutdown_rx);
+        }
 
-        let client = Client::builder()
-            .cookie_store(true)
-            .redirect(Policy::none())
-            .build()
-            .expect("reqwest client");
+        let client = new_client();
 
         Self {
             state,
@@ -712,11 +728,7 @@ impl TestApp {
 
     /// セッション Cookie を捨てた新しいクライアントに差し替える。
     pub fn reset_session_client(&mut self) {
-        self.client = Client::builder()
-            .cookie_store(true)
-            .redirect(Policy::none())
-            .build()
-            .expect("reqwest client");
+        self.client = new_client();
     }
 
     pub async fn get(&self, path: &str) -> Response {

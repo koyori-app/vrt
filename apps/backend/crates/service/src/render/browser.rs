@@ -295,6 +295,8 @@ pub const SIGNAL_GRACE: Duration = Duration::from_millis(1500);
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(45);
 /// 起動の最大試行回数（初回 + リトライ）。
 const LAUNCH_MAX_ATTEMPTS: u32 = 3;
+/// [`StoryRenderer::close`] が Chromium の終了を待つ上限。超えたら kill する。
+pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// ナビゲーション前に document へ注入するフック。
 ///
@@ -2283,12 +2285,29 @@ impl StoryRenderer {
     }
 
     /// ブラウザを明示的に閉じる。正常系では必ず呼ぶこと。
-    pub async fn close(mut self) {
-        if let Err(e) = self.browser.close().await {
-            tracing::warn!(error = %e, "closing chromium failed");
+    pub async fn close(self) {
+        self.close_bounded(CLOSE_TIMEOUT).await;
+    }
+
+    /// `timeout` 内に CDP の `close` と子プロセスの回収が終わらなければ kill する。
+    ///
+    /// Chromium 自体が固まると `close()` / `wait()` が返らず、ビルドを `failed` に
+    /// 確定させる処理まで進めなくなるため、終了を有界にする。
+    pub async fn close_bounded(mut self, timeout: Duration) {
+        let graceful = tokio::time::timeout(timeout, async {
+            if let Err(e) = self.browser.close().await {
+                tracing::warn!(error = %e, "closing chromium failed");
+            }
+            // 子プロセスを刈り取ってから drop すると Browser の Drop が警告を出さない。
+            let _ = self.browser.wait().await;
+        })
+        .await;
+        if graceful.is_err() {
+            tracing::warn!(?timeout, "chromium did not exit in time; killing it");
+            if let Some(Err(e)) = self.browser.kill().await {
+                tracing::warn!(error = %e, "killing chromium failed");
+            }
         }
-        // 子プロセスを刈り取ってから drop すると Browser の Drop が警告を出さない。
-        let _ = self.browser.wait().await;
         self.handler_task.abort();
     }
 }

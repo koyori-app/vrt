@@ -9,6 +9,7 @@ pub mod oauth_connections;
 pub mod personal_tokens;
 pub mod project_build_counters;
 pub mod projects;
+pub mod render_runners;
 pub mod scopes;
 pub mod screenshots;
 pub mod tenant_members;

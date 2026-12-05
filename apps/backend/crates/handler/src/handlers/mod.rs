@@ -7,5 +7,6 @@ pub mod github;
 pub mod health;
 pub mod personal_tokens;
 pub mod projects;
+pub mod runners;
 pub mod tenants;
 pub mod users;

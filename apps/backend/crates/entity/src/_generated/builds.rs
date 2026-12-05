@@ -57,6 +57,8 @@ pub struct Model {
     /// queued のまま止まったビルドの再投入を、新規 finalize 直後の queued と
     /// 区別するための由来印。パイプライン完走時に NULL へ戻る。
     pub recompare_requested_at: Option<DateTimeWithTimeZone>,
+    /// レンダリングを claim した runner 名（内部 runner は `RUNNER_NAME` か worker ID）。
+    pub claimed_by: Option<String>,
     #[sea_orm(
         belongs_to,
         from = "project_id",

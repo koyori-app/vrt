@@ -2,6 +2,18 @@ use config::{Config, Environment};
 use serde::Deserialize;
 use validator::Validate;
 
+/// `ADMIN_USERS` の 1 要素。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceAdmin {
+    /// ユーザー UUID（`users.id`）。
+    User(sea_orm::prelude::Uuid),
+    /// OAuth 連携（`oauth_connections` の `provider` と `provider_user_id`）。
+    Connection {
+        provider: String,
+        provider_user_id: String,
+    },
+}
+
 #[derive(Clone, Deserialize, Validate)]
 pub struct Settings {
     pub database_url: String,
@@ -117,6 +129,53 @@ pub struct Settings {
     /// [`load_settings`] が起動を拒否する。
     #[serde(default)]
     pub test_login_enabled: bool,
+
+    /// サービス全体の管理者（env `ADMIN_USERS`、カンマ区切り）。
+    ///
+    /// 各要素は `provider:provider_user_id`（OAuth 連携の不変 ID。例 `github:12345`）か
+    /// ユーザー UUID（`users.id`）。ユーザー名は別プロバイダーや先に登録した人に
+    /// 取られうるので照合に使わない。未設定・空なら該当者なし。サービス共有 runner の
+    /// 管理（`/v1/runners`）に使う。
+    pub admin_users: Option<String>,
+    /// 1 ビルドのレンダリング全体に掛ける上限秒数（env `RENDER_BUILD_TIMEOUT_SECS`）。
+    #[serde(default = "default_render_build_timeout_secs")]
+    #[validate(range(min = 1, message = "RENDER_BUILD_TIMEOUT_SECS must be at least 1"))]
+    pub render_build_timeout_secs: u64,
+    /// 最古の待ちジョブがこの秒数を超えたら `/v1/health/queues` で警告する
+    /// （env `QUEUE_ALERT_OLDEST_WAIT_SECS`）。
+    #[serde(default = "default_queue_alert_oldest_wait_secs")]
+    #[validate(range(min = 1, message = "QUEUE_ALERT_OLDEST_WAIT_SECS must be at least 1"))]
+    pub queue_alert_oldest_wait_secs: u64,
+}
+
+/// 1 ビルドの最大レンダリング時間の既定値（30 分）。
+///
+/// Compose の `stop_grace_period: 1h` より短くし、停止時に後始末の余裕を残す。
+pub const DEFAULT_RENDER_BUILD_TIMEOUT_SECS: u64 = 1800;
+
+/// 最古の待ちジョブを警告する既定の閾値（5 分）。
+pub const DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS: u64 = 300;
+
+/// 正の整数の環境変数を読む。未設定なら `default`、不正値（0・負数・単位付き・空）はエラー。
+///
+/// `Settings` を使わない `vrt-runner` でも、API と同じ基準で起動時に検証するために使う。
+pub fn parse_positive_u64_env(name: &str, default: u64) -> Result<u64, std::io::Error> {
+    match std::env::var(name) {
+        Ok(raw) => raw
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|value| *value >= 1)
+            .ok_or_else(|| {
+                std::io::Error::other(format!(
+                    "{name} must be a positive integer (seconds/days), got `{raw}`"
+                ))
+            }),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(std::env::VarError::NotUnicode(raw)) => Err(std::io::Error::other(format!(
+            "{name} must be a positive integer, got {raw:?}"
+        ))),
+    }
 }
 
 /// GitHub API の既定ベース URL。
@@ -172,6 +231,31 @@ impl Settings {
             .is_some_and(|p| !p.trim().is_empty())
     }
 
+    /// `ADMIN_USERS` を解釈する。形式の誤りは起動時に [`load_settings`] が拒否する。
+    pub fn service_admins(&self) -> Result<Vec<ServiceAdmin>, anyhow::Error> {
+        let Some(raw) = self.admin_users.as_deref() else {
+            return Ok(Vec::new());
+        };
+        raw.split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| match entry.split_once(':') {
+                Some((provider, id)) if !provider.trim().is_empty() && !id.trim().is_empty() => {
+                    Ok(ServiceAdmin::Connection {
+                        provider: provider.trim().to_string(),
+                        provider_user_id: id.trim().to_string(),
+                    })
+                }
+                Some(_) => anyhow::bail!("ADMIN_USERS entry `{entry}` has an empty provider or id"),
+                None => entry.parse().map(ServiceAdmin::User).map_err(|_| {
+                    anyhow::anyhow!(
+                        "ADMIN_USERS entry `{entry}` must be `provider:provider_user_id` or a user UUID"
+                    )
+                }),
+            })
+            .collect()
+    }
+
     /// GitHub API のベース URL（末尾スラッシュを落とした形）。
     pub fn github_api_base_url(&self) -> String {
         self.github_api_base_url
@@ -210,6 +294,14 @@ fn default_job_workers_enabled() -> bool {
     true
 }
 
+fn default_render_build_timeout_secs() -> u64 {
+    DEFAULT_RENDER_BUILD_TIMEOUT_SECS
+}
+
+fn default_queue_alert_oldest_wait_secs() -> u64 {
+    DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS
+}
+
 pub fn load_settings() -> Result<Settings, anyhow::Error> {
     dotenvy::dotenv().ok();
     let config = Config::builder()
@@ -228,6 +320,7 @@ pub fn load_settings() -> Result<Settings, anyhow::Error> {
     settings
         .validate()
         .map_err(|e| anyhow::anyhow!("invalid settings: {e}"))?;
+    settings.service_admins()?;
 
     // 認証バイパスを配布バイナリに混入させないための保険。
     // 開発ビルド（debug_assertions あり）でしか有効にできない。
@@ -326,7 +419,50 @@ mod tests {
             job_workers_enabled: default_job_workers_enabled(),
             storybook_render_enabled_override: None,
             test_login_enabled: false,
+            admin_users: None,
+            render_build_timeout_secs: DEFAULT_RENDER_BUILD_TIMEOUT_SECS,
+            queue_alert_oldest_wait_secs: DEFAULT_QUEUE_ALERT_OLDEST_WAIT_SECS,
         }
+    }
+
+    #[test]
+    fn service_admins_are_provider_ids_or_user_uuids() {
+        let mut settings = base_settings("https://app.example.com");
+        assert_eq!(settings.service_admins().unwrap(), vec![]);
+        settings.admin_users = Some(" , ".into());
+        assert_eq!(settings.service_admins().unwrap(), vec![]);
+
+        let id = sea_orm::prelude::Uuid::new_v4();
+        settings.admin_users = Some(format!(" github:12345 ,, {id} ,gitlab: 7 "));
+        assert_eq!(
+            settings.service_admins().unwrap(),
+            vec![
+                ServiceAdmin::Connection {
+                    provider: "github".into(),
+                    provider_user_id: "12345".into(),
+                },
+                ServiceAdmin::User(id),
+                ServiceAdmin::Connection {
+                    provider: "gitlab".into(),
+                    provider_user_id: "7".into(),
+                },
+            ]
+        );
+
+        // ユーザー名だけ・空の要素は誤設定として拒否する（なりすましの余地を残さない）。
+        for invalid in ["alice", "github:", ":12345", "github:1,alice"] {
+            settings.admin_users = Some(invalid.into());
+            assert!(settings.service_admins().is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn render_build_timeout_defaults_to_thirty_minutes() {
+        assert_eq!(DEFAULT_RENDER_BUILD_TIMEOUT_SECS, 1800);
+        let mut settings = base_settings("https://app.example.com");
+        assert!(settings.validate().is_ok());
+        settings.render_build_timeout_secs = 0;
+        assert!(settings.validate().is_err());
     }
 
     fn check(url: &str) -> bool {
