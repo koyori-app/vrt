@@ -9,6 +9,6 @@
   "devDependencies": {
     "husky": "9.1.7",
     "lint-staged": "17.6.3",
-    "storybook": "9.0.15"
+    "storybook": "11.0.2"
   }
 }
