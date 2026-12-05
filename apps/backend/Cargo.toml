@@ -62,7 +62,7 @@ unicode-normalization = "0.1"
 utoipa = { version = "5.4.0", features = ["uuid", "chrono", "time"] }
 validator = { version = "0.21.0", features = ["derive"] }
 # Storybook バンドル（storybook-static.zip）の展開用。
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.0", default-features = false, features = ["deflate"] }
 tempfile = "3"
 
 [package]
