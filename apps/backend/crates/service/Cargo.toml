@@ -21,7 +21,7 @@ forge-github = { workspace = true }
 futures = "0.3"
 hmac = { workspace = true }
 image = { workspace = true }
-object_store = { version = "0.11", features = ["aws", "http"] }
+object_store = { version = "0.14", features = ["aws", "http"] }
 rand = { workspace = true }
 redis = { workspace = true }
 reqwest = { workspace = true }
