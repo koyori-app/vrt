@@ -12,7 +12,7 @@
 # Node のバージョンは .github/workflows/frontend-build.yml の node-version と合わせること。
 
 ########## builder ##########
-FROM node:24-bookworm-slim AS builder
+FROM node:26-bookworm-slim AS builder
 # pnpm の版はルート package.json の packageManager フィールドに従わせる（二重管理を避ける）
 RUN corepack enable
 WORKDIR /repo
@@ -33,7 +33,7 @@ RUN pnpm run build
 
 ########## runtime ##########
 # server.mjs（srvx）は Node 実行前提。dist/client は同じプロセスが静的配信する。
-FROM node:24-bookworm-slim AS runtime
+FROM node:26-bookworm-slim AS runtime
 WORKDIR /repo/apps/frontend
 
 # pnpm の node_modules は .pnpm ストアへの相対 symlink 構成なので、ディレクトリごと持ってくる。
