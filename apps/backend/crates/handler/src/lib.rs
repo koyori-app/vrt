@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use apalis_postgres::PgPool;
 use common::cache::redis::RedisConnection;
 use common::settings::Settings;
-use job::{CompareBuildStorage, GithubStatusStorage, GithubWebhookStorage, RenderBuildStorage};
+use job::{
+    CompareBuildStorage, GithubStatusStorage, GithubWebhookStorage, PgPool, RenderBuildStorage,
+};
 use sea_orm::DatabaseConnection;
 use service::oauth::OAuthRegistry;
 use service::storage::StorageBackend;

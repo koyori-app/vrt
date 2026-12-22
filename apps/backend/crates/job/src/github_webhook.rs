@@ -49,7 +49,7 @@ pub struct GithubWebhookJob {
 pub type GithubWebhookStorage = PostgresStorage<GithubWebhookJob>;
 
 pub fn build_storage_for_queue(pool: &PgPool, queue: &str) -> GithubWebhookStorage {
-    PostgresStorage::new_with_config(pool, &Config::new(queue))
+    PostgresStorage::new(pool).with_config(Config::default().queue(queue))
 }
 
 pub fn build_storage(pool: &PgPool) -> GithubWebhookStorage {

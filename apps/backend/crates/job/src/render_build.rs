@@ -140,9 +140,10 @@ pub type RenderBuildStorage = PostgresStorage<RenderBuildJob>;
 /// 溜め込む。2 台目の runner は遊休し、SIGTERM で溜め込んだ未着手ジョブが孤児回収
 /// （300 秒）まで止まったうえ `attempts` を消費する。
 pub fn build_storage_for_queue(pool: &PgPool, queue: &str) -> RenderBuildStorage {
-    PostgresStorage::new_with_config(
-        pool,
-        &Config::new(queue).set_buffer_size(WORKER_CONCURRENCY),
+    PostgresStorage::new(pool).with_config(
+        Config::default()
+            .queue(queue)
+            .batch_size(WORKER_CONCURRENCY),
     )
 }
 

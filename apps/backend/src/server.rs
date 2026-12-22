@@ -1,8 +1,9 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use apalis::layers::WorkerBuilderExt;
 use apalis::layers::retry::RetryPolicy;
-use apalis::prelude::WorkerBuilder;
+use apalis::prelude::{BackendExt, WorkerBuilder};
 use axum::{Router, http::HeaderValue, http::Method, middleware};
 use axum_session::{SameSite, SessionConfig, SessionLayer, SessionStore};
 use axum_session_redispool::SessionRedisPool;
@@ -109,6 +110,12 @@ fn worker_name(queue: &str) -> String {
     format!("{queue}-worker-{}", uuid::Uuid::new_v4().simple())
 }
 
+/// アイドル時の取得遅延を 1 秒に抑えるためのポーリング間隔。
+///
+/// apalis-postgres 1.x のストレージは空の取得結果を受けるとワーカーのハートビート
+/// 間隔（既定 30 秒）まで待つため、明示的に 1 秒ごとに取得し直す。
+const WORKER_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
 /// `CompareBuildJob` のワーカーを spawn する。
 ///
 /// 本番（[`run`]）とテストハーネスの両方から使う。`shutdown` に `true` が送られると
@@ -133,12 +140,12 @@ pub fn spawn_compare_build_worker_with_state(
     let storage = storage.as_ref().clone();
 
     // キューはストレージの設定から取る（テストはキューを差し替えるため定数を使わない）。
-    let queue = storage.config().queue().to_string();
+    let queue = storage.config().queue.to_string();
     let worker_id = worker_name(&queue);
     info!(%queue, worker = %worker_id, "starting compare_build worker");
 
     let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(storage)
+        .backend(storage.poll_with_interval(WORKER_POLL_INTERVAL))
         .retry(RetryPolicy::retries(compare_build::MAX_RETRIES))
         .enable_tracing()
         .concurrency(compare_build::WORKER_CONCURRENCY)
@@ -172,12 +179,12 @@ pub fn spawn_github_status_worker_with_state(
 ) -> SpawnedWorker {
     let storage = storage.as_ref().clone();
 
-    let queue = storage.config().queue().to_string();
+    let queue = storage.config().queue.to_string();
     let worker_id = worker_name(&queue);
     info!(%queue, worker = %worker_id, "starting github_status worker");
 
     let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(storage)
+        .backend(storage.poll_with_interval(WORKER_POLL_INTERVAL))
         .retry(RetryPolicy::retries(github_status::MAX_RETRIES))
         .enable_tracing()
         .concurrency(github_status::WORKER_CONCURRENCY)
@@ -213,7 +220,7 @@ pub fn spawn_render_build_worker_with_state(
 ) -> SpawnedWorker {
     let storage = storage.as_ref().clone();
 
-    let queue = storage.config().queue().to_string();
+    let queue = storage.config().queue.to_string();
     let worker_id = worker_name(&queue);
     // RUNNER_NAME が無ければ worker ID を claim の記録に使う（プロセスごとに一意）。
     job_state
@@ -222,7 +229,7 @@ pub fn spawn_render_build_worker_with_state(
     info!(%queue, worker = %worker_id, "starting render_build worker");
 
     let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(storage)
+        .backend(storage.poll_with_interval(WORKER_POLL_INTERVAL))
         .retry(RetryPolicy::retries(render_build::MAX_RETRIES))
         .enable_tracing()
         .concurrency(render_build::WORKER_CONCURRENCY)
@@ -256,12 +263,12 @@ pub fn spawn_github_webhook_worker_with_state(
 ) -> SpawnedWorker {
     let storage = storage.as_ref().clone();
 
-    let queue = storage.config().queue().to_string();
+    let queue = storage.config().queue.to_string();
     let worker_id = worker_name(&queue);
     info!(%queue, worker = %worker_id, "starting github_webhook worker");
 
     let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(storage)
+        .backend(storage.poll_with_interval(WORKER_POLL_INTERVAL))
         .retry(RetryPolicy::retries(github_webhook::MAX_RETRIES))
         .enable_tracing()
         .concurrency(github_webhook::WORKER_CONCURRENCY)

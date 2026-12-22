@@ -48,7 +48,7 @@ pub struct GithubStatusJob {
 pub type GithubStatusStorage = PostgresStorage<GithubStatusJob>;
 
 pub fn build_storage_for_queue(pool: &PgPool, queue: &str) -> GithubStatusStorage {
-    PostgresStorage::new_with_config(pool, &Config::new(queue))
+    PostgresStorage::new(pool).with_config(Config::default().queue(queue))
 }
 
 pub fn build_storage(pool: &PgPool) -> GithubStatusStorage {

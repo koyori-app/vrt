@@ -89,29 +89,135 @@ pub fn apalis_max_connections() -> u32 {
 /// プロセス内の全プールは同じ `DATABASE_URL` を指す前提なので、最初の 1 回だけ実行する。
 static APALIS_SCHEMA_READY: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
+/// 事前移設（`relocate_legacy_apalis_migrations`）を直列化するアドバイザリロックのキー。
+const LEGACY_MIGRATION_LOCK_KEY: i64 = 0x6170_616c_6973_3130;
+/// apalis-postgres 1.0 で `public` から `apalis` スキーマへ移った最初のマイグレーション。
+const INITIAL_APALIS_MIGRATION_VERSION: i64 = 20220530084123;
+
+/// apalis-postgres 1.0 未満（`rc.8` 以前）の DB を 1.x のマイグレーション履歴へ移す。
+///
+/// 1.x は履歴テーブルを `apalis._sqlx_migrations` に置き、最初のマイグレーションの
+/// チェックサムも変わる（`CREATE SCHEMA` に `IF NOT EXISTS` が付いた）。移設しないまま
+/// `setup` を呼ぶと旧 DB で再適用・バージョン不一致になるため、1 トランザクションで
+/// テーブル移設とチェックサム更新を原子的に行う。
+async fn relocate_legacy_apalis_migrations(pool: &PgPool) -> Result<(), anyhow::Error> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| anyhow::anyhow!("begin apalis migration relocation: {e}"))?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(LEGACY_MIGRATION_LOCK_KEY)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| anyhow::anyhow!("lock apalis migration relocation: {e}"))?;
+
+    let apalis_migrations_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('apalis._sqlx_migrations') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| anyhow::anyhow!("check apalis._sqlx_migrations: {e}"))?;
+    if apalis_migrations_exists {
+        let already_relocated: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM apalis._sqlx_migrations)")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| anyhow::anyhow!("check apalis._sqlx_migrations rows: {e}"))?;
+        if already_relocated {
+            tx.commit()
+                .await
+                .map_err(|e| anyhow::anyhow!("commit apalis migration relocation: {e}"))?;
+            return Ok(());
+        }
+    }
+
+    let apalis_schema_exists: bool =
+        sqlx::query_scalar("SELECT to_regnamespace('apalis') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| anyhow::anyhow!("check apalis schema: {e}"))?;
+    let public_migrations_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| anyhow::anyhow!("check public._sqlx_migrations: {e}"))?;
+    if !apalis_schema_exists || !public_migrations_exists {
+        tx.commit()
+            .await
+            .map_err(|e| anyhow::anyhow!("commit apalis migration relocation: {e}"))?;
+        return Ok(());
+    }
+
+    let has_legacy_initial: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM public._sqlx_migrations WHERE version = $1)",
+    )
+    .bind(INITIAL_APALIS_MIGRATION_VERSION)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| anyhow::anyhow!("check legacy apalis migration row: {e}"))?;
+    if !has_legacy_initial {
+        tx.commit()
+            .await
+            .map_err(|e| anyhow::anyhow!("commit apalis migration relocation: {e}"))?;
+        return Ok(());
+    }
+
+    // 1.x の `setup` を一度空の `apalis._sqlx_migrations` を作ったまま失敗した後遺症。
+    // 旧履歴が残っているので、空テーブルを捨てて移設し直す。
+    if apalis_migrations_exists {
+        sqlx::query("DROP TABLE apalis._sqlx_migrations")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| anyhow::anyhow!("drop empty apalis._sqlx_migrations: {e}"))?;
+    }
+    sqlx::query("ALTER TABLE public._sqlx_migrations SET SCHEMA apalis")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| anyhow::anyhow!("move _sqlx_migrations into apalis schema: {e}"))?;
+    let expected_checksum = apalis_postgres::PostgresStorage::migrations()
+        .migrations
+        .iter()
+        .find(|m| m.version == INITIAL_APALIS_MIGRATION_VERSION)
+        .map(|m| m.checksum.to_vec())
+        .ok_or_else(|| {
+            anyhow::anyhow!("apalis migration {INITIAL_APALIS_MIGRATION_VERSION} is missing")
+        })?;
+    sqlx::query("UPDATE apalis._sqlx_migrations SET checksum = $1 WHERE version = $2")
+        .bind(expected_checksum)
+        .bind(INITIAL_APALIS_MIGRATION_VERSION)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| anyhow::anyhow!("update legacy apalis migration checksum: {e}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| anyhow::anyhow!("commit apalis migration relocation: {e}"))?;
+    Ok(())
+}
+
+/// apalis のジョブテーブルを整える（旧履歴の移設 → マイグレーション → `started_at` 既定値）。
+///
+/// `OnceCell` を介さずに実行するので、独立 DB に対する移行の検証に使える。
+pub async fn apply_apalis_schema(pool: &PgPool) -> Result<(), anyhow::Error> {
+    relocate_legacy_apalis_migrations(pool).await?;
+    apalis_postgres::PostgresStorage::<()>::setup(pool)
+        .await
+        .map_err(|e| anyhow::anyhow!("setup apalis schema: {e}"))?;
+    // apalis の登録 SQL は `started_at` を埋めない。再起動ループを
+    // `/v1/health/queues` で数えられるよう、行の作成時刻を既定値で入れる。
+    sqlx::query("ALTER TABLE apalis.workers ALTER COLUMN started_at SET DEFAULT NOW()")
+        .execute(pool)
+        .await
+        .map_err(|e| anyhow::anyhow!("set apalis.workers.started_at default: {e}"))?;
+    sqlx::query("UPDATE apalis.workers SET started_at = last_seen WHERE started_at IS NULL")
+        .execute(pool)
+        .await
+        .map_err(|e| anyhow::anyhow!("backfill apalis.workers.started_at: {e}"))?;
+    Ok(())
+}
+
 /// apalis のジョブテーブルを（プロセス内で 1 回だけ）作成する。
 pub async fn ensure_apalis_schema(pool: &PgPool) -> Result<(), anyhow::Error> {
     APALIS_SCHEMA_READY
-        .get_or_try_init(|| async {
-            // `setup` は型引数に依存しない DB 全体のマイグレーション
-            // （apalis 側でも `PostgresStorage<(), (), ()>` に生えている）。
-            apalis_postgres::PostgresStorage::<(), (), ()>::setup(pool)
-                .await
-                .map_err(|e| anyhow::anyhow!("setup apalis schema: {e}"))?;
-            // apalis の登録 SQL は `started_at` を埋めない。再起動ループを
-            // `/v1/health/queues` で数えられるよう、行の作成時刻を既定値で入れる。
-            sqlx::query("ALTER TABLE apalis.workers ALTER COLUMN started_at SET DEFAULT NOW()")
-                .execute(pool)
-                .await
-                .map_err(|e| anyhow::anyhow!("set apalis.workers.started_at default: {e}"))?;
-            sqlx::query(
-                "UPDATE apalis.workers SET started_at = last_seen WHERE started_at IS NULL",
-            )
-            .execute(pool)
-            .await
-            .map_err(|e| anyhow::anyhow!("backfill apalis.workers.started_at: {e}"))?;
-            Ok::<(), anyhow::Error>(())
-        })
+        .get_or_try_init(|| apply_apalis_schema(pool))
         .await?;
     Ok(())
 }

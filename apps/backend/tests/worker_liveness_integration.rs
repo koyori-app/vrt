@@ -39,7 +39,7 @@ async fn wait_for_live_queue(app: &TestApp, queue: &str) -> QueueHealth {
 #[tokio::test(flavor = "multi_thread")]
 async fn queue_health_shows_the_running_workers() {
     let app = TestApp::new().await;
-    let queue = app.state.compare_build_storage.config().queue().to_string();
+    let queue = app.state.compare_build_storage.config().queue.to_string();
     let compare = wait_for_live_queue(&app, &queue).await;
 
     assert!(
@@ -93,7 +93,7 @@ async fn an_unregistered_worker_is_observed_as_missing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn queues_endpoint_is_public_and_hides_worker_ids() {
     let app = TestApp::new().await;
-    let queue = app.state.compare_build_storage.config().queue().to_string();
+    let queue = app.state.compare_build_storage.config().queue.to_string();
     wait_for_live_queue(&app, &queue).await;
 
     let response = app.get("/v1/health/queues").await;
@@ -121,7 +121,7 @@ async fn queues_endpoint_is_public_and_hides_worker_ids() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_queue_reports_no_wait() {
     let app = TestApp::new().await;
-    let queue = app.state.compare_build_storage.config().queue().to_string();
+    let queue = app.state.compare_build_storage.config().queue.to_string();
     let compare = wait_for_live_queue(&app, &queue).await;
 
     assert_eq!(compare.waiting_jobs, 0);
@@ -264,7 +264,7 @@ async fn an_expected_render_queue_without_runners_is_flagged() {
         ..common::TestAppOptions::default()
     })
     .await;
-    let queue = app.state.render_build_storage.config().queue().to_string();
+    let queue = app.state.render_build_storage.config().queue.to_string();
     let entry = queue_entry(&app, &queue).await;
     assert_eq!(entry["live_workers"], 0, "{entry}");
     assert_eq!(entry["waiting_jobs"], 0, "{entry}");
@@ -280,11 +280,349 @@ async fn an_expected_render_queue_without_runners_is_flagged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn registered_workers_record_their_start_time() {
     let app = TestApp::new().await;
-    let queue = app.state.compare_build_storage.config().queue().to_string();
+    let queue = app.state.compare_build_storage.config().queue.to_string();
     wait_for_live_queue(&app, &queue).await;
     let entry = queue_entry(&app, &queue).await;
     assert!(
         entry["recent_worker_starts"].as_i64().unwrap() >= 1,
         "{entry}"
     );
+}
+
+/// apalis-postgres 1.0 未満（`rc.8`）のマイグレーション履歴（version, checksum hex）。
+const RC8_MIGRATIONS: [(&str, &str); 19] = [
+    (
+        "20220530084123",
+        "0e2ae5fd117c32925d7ff4ba4f26368269fba7706bf1c3e9578a763a3e2acc5fd44c8edf2aa25e7c0ac1c6ebc8e95a9a",
+    ),
+    (
+        "20220709210445",
+        "14f906e53a627f1b27996e74e8e69dbc29ee70519e7af4f0032a27c75ed706a34af8bafecc8f8572855f314cbc5a7ba9",
+    ),
+    (
+        "20230330210841",
+        "d9b6e57e6de60db1647e2447cf36bf0eafbec266f1d482bd196affc97617efbc4c07bad826706c7b3a0b3960cf9f727b",
+    ),
+    (
+        "20230408110421",
+        "3656a91fe9c652ca23df775a601409a9252357f47088d6bcf2025fda2dd67e50c99ad94d1d2ca569c91c343189c58e33",
+    ),
+    (
+        "20230408234928",
+        "176c3acaf1097ff45da76d4c746af766640027b6721a056b3fc3fcc4ab8192344920b4415e8dae46f5136ee223ed5f6b",
+    ),
+    (
+        "20240225141841",
+        "c53560b7a312915d696ed6c7e18bda478d9bf1278c4d59e3c53b47c45d8a903f089c728a5ff2e131cd5b629cdfe7d4cb",
+    ),
+    (
+        "20250210092135",
+        "810786bd8f1007bf523bec8ed9de0a9ae789e634e5434a1a5cc9c1b766bd758b4d37912ef390dcf95e8de23910eeef55",
+    ),
+    (
+        "20250223193249",
+        "cfda3f3d62b4122b6321af0e45ba162fd3ad5d07f95e4eefe858600551167e31454ebd57d45b62e880336fcfef3ef2a7",
+    ),
+    (
+        "20250307001101",
+        "b5d318f2da5e909d66db190f58b76ae52f6808733d2a88d180555430d28518fee783fb0ff1e1c37ed1dc79627abd9694",
+    ),
+    (
+        "20250404160441",
+        "962242ef0971de54905cafbdefe26a3c1f32c1c52ef13b6937c2920445b1ce97cd2dcf7db9c293becc95dc55412e7a15",
+    ),
+    (
+        "20250722071207",
+        "b3a1f712f8fbdfe38004134d8f55e49857b764f3277f38dd9d13299d5e0afbc895005b62fa0355b8a0d8595a38be6db7",
+    ),
+    (
+        "20251018164839",
+        "e4e3d1efc77746e4db164b49017c90785613b35520da84f9a5a3f8981d60420d9dec3c94af9e8632ab711ffac7c1e199",
+    ),
+    (
+        "20251018164912",
+        "803a4510201392a36e20ef81c9b05230ffa734a292c875f87ea65bc73944642b1d260a38741c4bdb88c0096338c152c0",
+    ),
+    (
+        "20251018165007",
+        "dcbb8181c56cc4b9511ddc940f81f5bb9420436d0f4edf1bc9978011324e6b8d5437c50830b8651e2168608d04977272",
+    ),
+    (
+        "20251018165033",
+        "21b1264f3881a4cf4fb209ff2cc75c21946441691745d7cbc9ab1dd812a1e1c08648e47ea8b4de060784da581dab2246",
+    ),
+    (
+        "20251018165056",
+        "dd02b7e9c23a7da0f71bff73b469c51b7305d1830e7f4bd6de083c11315e8492801e242755d9981381760a5ace6d8fe7",
+    ),
+    (
+        "20251018165121",
+        "a99e6c60687ec15c1bf8132763db63a0d9d18e1ee814527254fc95ee733e65bdf2f0ae64ca86cae0d1f232654d189fda",
+    ),
+    (
+        "20251225090252",
+        "fd9f16bd772c5682ecb3f6b0a21efed5581a85316770ab8d620b38346e9319ae239ef784e8eb46735d6be735e7b3b5be",
+    ),
+    (
+        "20260508093314",
+        "f2686534e1abbba2fcde715c1ca724e7937a4e1f49d6a9a462ed4f1c2e8b83518f4f78868a111d6451afba770207c2d0",
+    ),
+];
+
+const SQLX_MIGRATIONS_TABLE_DDL: &str = "CREATE TABLE IF NOT EXISTS {table} (
+    version BIGINT PRIMARY KEY,
+    description TEXT NOT NULL,
+    installed_on TIMESTAMPTZ NOT NULL DEFAULT now(),
+    success BOOLEAN NOT NULL,
+    checksum BYTEA NOT NULL,
+    execution_time BIGINT NOT NULL
+)";
+
+/// テストごとに独立した DB を作り、apalis のスキーマ移行を本物の Postgres で試す。
+struct ApalisUpgradeDb {
+    admin: sea_orm::DatabaseConnection,
+    name: String,
+    db: sea_orm::DatabaseConnection,
+    pool: job::PgPool,
+}
+
+impl ApalisUpgradeDb {
+    async fn new(app: &TestApp) -> Self {
+        use sea_orm::ConnectionTrait;
+        let base = std::env::var("DATABASE_URL").expect("DATABASE_URL is set by the test harness");
+        let mut parsed = url::Url::parse(&base).expect("valid DATABASE_URL");
+        let name = format!("apalis_upgrade_{}", uuid::Uuid::new_v4().simple());
+        parsed.set_path(&format!("/{name}"));
+        let url = parsed.to_string();
+        app.state
+            .db
+            .execute_unprepared(&format!("CREATE DATABASE \"{name}\""))
+            .await
+            .expect("create test database");
+        let pool = job::setup_pool(&url).await.expect("connect apalis pool");
+        let db = ::common::db::connect_database(&url)
+            .await
+            .expect("connect seaorm database");
+        Self {
+            admin: app.state.db.clone(),
+            name,
+            db,
+            pool,
+        }
+    }
+
+    async fn cleanup(self) {
+        use sea_orm::ConnectionTrait;
+        self.pool.close().await;
+        let _ = self.db.close().await;
+        self.admin
+            .execute_unprepared(&format!("DROP DATABASE \"{}\" WITH (FORCE)", self.name))
+            .await
+            .expect("drop test database");
+    }
+
+    async fn exec(&self, sql: &str) {
+        use sea_orm::ConnectionTrait;
+        self.db.execute_unprepared(sql).await.expect("execute sql");
+    }
+
+    async fn scalar<T>(&self, sql: &str) -> T
+    where
+        T: sea_orm::TryGetable,
+    {
+        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+        let row = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!("SELECT ({sql}) AS value"),
+                vec![],
+            ))
+            .await
+            .expect("query scalar")
+            .expect("scalar row");
+        row.try_get("", "value").expect("scalar value")
+    }
+}
+
+/// `rc.8` の DDL と 19 本の履歴行を持つ、1.0 未満の DB 状態を作る。
+async fn seed_rc8_database(db: &ApalisUpgradeDb) {
+    db.exec(include_str!("fixtures/apalis_rc8_schema.sql"))
+        .await;
+    db.exec(&SQLX_MIGRATIONS_TABLE_DDL.replace("{table}", "public._sqlx_migrations"))
+        .await;
+    for (version, checksum) in RC8_MIGRATIONS {
+        db.exec(&format!(
+            "INSERT INTO public._sqlx_migrations (version, description, success, checksum, execution_time) \
+             VALUES ({version}, 'legacy', true, decode('{checksum}', 'hex'), 0)"
+        ))
+        .await;
+    }
+    db.exec(
+        "INSERT INTO apalis.workers (id, worker_type, storage_name, layers, last_seen, started_at) \
+         VALUES ('rc8-worker', 'compare_build', 'PgStorage', '', now() - interval '1 minute', NULL)",
+    )
+    .await;
+    db.exec(
+        "INSERT INTO apalis.jobs (job, id, job_type, status, metadata) VALUES \
+         (convert_to('{}', 'UTF8'), 'rc8-job-null', 'compare_build', 'Done', NULL), \
+         (convert_to('{}', 'UTF8'), 'rc8-job-empty', 'compare_build', 'Done', '{}'::jsonb), \
+         (convert_to('{}', 'UTF8'), 'rc8-job-value', 'compare_build', 'Done', '{\"k\":\"v\"}'::jsonb)",
+    )
+    .await;
+}
+
+async fn assert_migrated_to_1x(db: &ApalisUpgradeDb) {
+    let count: i64 = db
+        .scalar("SELECT count(*) FROM apalis._sqlx_migrations")
+        .await;
+    assert_eq!(count, 24, "all 1.x migrations must be recorded");
+    let public_exists: bool = db
+        .scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
+        .await;
+    assert!(!public_exists, "legacy history table must move to apalis");
+    let jobs: i64 = db.scalar("SELECT count(*) FROM apalis.jobs").await;
+    assert_eq!(jobs, 3, "existing jobs must be preserved");
+}
+
+/// `rc.8` の DB を `apply_apalis_schema` で 1.x へ移行すると、履歴移設・
+/// チェックサム更新・新規 5 本の適用（metadata の hstore 変換を含む）が完了し、
+/// 既存ジョブとワーカー行を失わずに新しいジョブを投入・取得できる。
+#[tokio::test(flavor = "multi_thread")]
+async fn apalis_schema_upgrade_from_rc8_relocates_history_and_preserves_jobs() {
+    let app = TestApp::new().await;
+    let db = ApalisUpgradeDb::new(&app).await;
+    seed_rc8_database(&db).await;
+
+    job::apply_apalis_schema(&db.pool)
+        .await
+        .expect("upgrade rc.8 database to 1.x");
+    assert_migrated_to_1x(&db).await;
+
+    let udt: String = db
+        .scalar(
+            "SELECT udt_name FROM information_schema.columns \
+             WHERE table_schema = 'apalis' AND table_name = 'jobs' AND column_name = 'metadata'",
+        )
+        .await;
+    assert_eq!(udt, "hstore", "metadata must be converted to hstore");
+    let null_metadata: bool = db
+        .scalar("SELECT metadata IS NULL FROM apalis.jobs WHERE id = 'rc8-job-null'")
+        .await;
+    assert!(null_metadata, "NULL metadata must stay NULL");
+    // 上流の移行 SQL は `jsonb_each_text('{}')` が 0 行だと `hstore(NULL, NULL)` を書き、
+    // 空オブジェクトは NULL になる。行そのものは残る。
+    let empty_metadata: bool = db
+        .scalar("SELECT metadata IS NULL FROM apalis.jobs WHERE id = 'rc8-job-empty'")
+        .await;
+    assert!(empty_metadata, "empty jsonb object becomes NULL hstore");
+    let value: Option<String> = db
+        .scalar("SELECT metadata -> 'k' FROM apalis.jobs WHERE id = 'rc8-job-value'")
+        .await;
+    assert_eq!(value.as_deref(), Some("v"));
+
+    let started_at_set: bool = db
+        .scalar("SELECT started_at IS NOT NULL FROM apalis.workers WHERE id = 'rc8-worker'")
+        .await;
+    assert!(started_at_set, "NULL started_at must be backfilled");
+    let default: Option<String> = db
+        .scalar(
+            "SELECT column_default FROM information_schema.columns \
+             WHERE table_schema = 'apalis' AND table_name = 'workers' AND column_name = 'started_at'",
+        )
+        .await;
+    assert!(
+        default
+            .as_deref()
+            .is_some_and(|value| value.to_lowercase().contains("now()")),
+        "started_at default must be now(): {default:?}"
+    );
+
+    let storage = job::compare_build::build_storage_for_queue(&db.pool, "compare_build");
+    job::compare_build::enqueue(&storage, job::CompareBuildJob::new(uuid::Uuid::new_v4()))
+        .await
+        .expect("enqueue compare build job after upgrade");
+    let fetchable: i64 = db
+        .scalar("SELECT count(*) FROM apalis.get_jobs('rc8-worker', 'compare_build', 5)")
+        .await;
+    assert_eq!(fetchable, 1, "new job must be fetchable through apalis");
+
+    db.cleanup().await;
+}
+
+/// 本番では複数プロセスが同時に起動して同じ移設を呼ぶ。直列化され、全員成功し、
+/// 再呼び出しも冪等に通る。
+#[tokio::test(flavor = "multi_thread")]
+async fn apalis_schema_upgrade_is_safe_under_concurrent_startups() {
+    let app = TestApp::new().await;
+    let db = ApalisUpgradeDb::new(&app).await;
+    seed_rc8_database(&db).await;
+
+    tokio::try_join!(
+        job::apply_apalis_schema(&db.pool),
+        job::apply_apalis_schema(&db.pool),
+        job::apply_apalis_schema(&db.pool),
+    )
+    .expect("concurrent startups must all succeed");
+    job::apply_apalis_schema(&db.pool)
+        .await
+        .expect("re-applying the schema must be idempotent");
+    assert_migrated_to_1x(&db).await;
+
+    db.cleanup().await;
+}
+
+/// 1.x の `setup` を空の `apalis._sqlx_migrations` を作ったまま失敗した後遺症から、
+/// 旧履歴が残っていれば復旧できる。
+#[tokio::test(flavor = "multi_thread")]
+async fn apalis_schema_upgrade_recovers_from_empty_apalis_migrations_table() {
+    let app = TestApp::new().await;
+    let db = ApalisUpgradeDb::new(&app).await;
+    seed_rc8_database(&db).await;
+    db.exec(&SQLX_MIGRATIONS_TABLE_DDL.replace("{table}", "apalis._sqlx_migrations"))
+        .await;
+
+    job::apply_apalis_schema(&db.pool)
+        .await
+        .expect("recover from empty apalis migration table");
+    assert_migrated_to_1x(&db).await;
+
+    db.cleanup().await;
+}
+
+/// apalis と無関係な `public._sqlx_migrations` には触れず、apalis 側を独立に作る。
+#[tokio::test(flavor = "multi_thread")]
+async fn apalis_schema_setup_leaves_unrelated_public_sqlx_migrations_alone() {
+    let app = TestApp::new().await;
+    let db = ApalisUpgradeDb::new(&app).await;
+    db.exec(&SQLX_MIGRATIONS_TABLE_DDL.replace("{table}", "public._sqlx_migrations"))
+        .await;
+    db.exec(
+        "INSERT INTO public._sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (1, 'app migration', true, decode('abcd', 'hex'), 0)",
+    )
+    .await;
+
+    job::apply_apalis_schema(&db.pool)
+        .await
+        .expect("set up apalis schema next to unrelated app migrations");
+
+    let public_exists: bool = db
+        .scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
+        .await;
+    assert!(public_exists, "unrelated public._sqlx_migrations must stay");
+    let rows: i64 = db
+        .scalar("SELECT count(*) FROM public._sqlx_migrations WHERE version = 1")
+        .await;
+    assert_eq!(rows, 1);
+    let checksum: String = db
+        .scalar("SELECT encode(checksum, 'hex') FROM public._sqlx_migrations WHERE version = 1")
+        .await;
+    assert_eq!(checksum, "abcd");
+    let apalis_rows: i64 = db
+        .scalar("SELECT count(*) FROM apalis._sqlx_migrations")
+        .await;
+    assert_eq!(apalis_rows, 24);
+
+    db.cleanup().await;
 }

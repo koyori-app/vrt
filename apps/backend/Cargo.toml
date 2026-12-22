@@ -1,11 +1,7 @@
 [workspace]
 members = ["crates/entity", "crates/common", "crates/payload", "crates/service", "crates/job", "crates/handler", "crates/cli"]
-exclude = ["migration", "vendor/apalis-postgres", "vendor/axum_session"]
+exclude = ["migration", "vendor/axum_session"]
 
-# apalis-postgres 1.0.0-rc.8 ignores Config::with_poll_interval in its regular
-# PostgreSQL fetcher and instead backs off to five minutes. Keep the released
-# API/SQL schema, but patch the fetcher locally so idle queues are polled every
-# second and newly queued builds start promptly.
 # axum_session 0.20.1 のセッション掃除タスクは、DashMap のシャード読み取りロックを
 # 握ったまま 1 件ずつ DB 保存を await する（`inner.iter()` を跨ぐ store_session）。
 # 同じシャードへ書き込むリクエストは parking_lot で OS スレッドごとブロックされるため、
@@ -15,7 +11,6 @@ exclude = ["migration", "vendor/apalis-postgres", "vendor/axum_session"]
 # ガードを手放すと掃除の保存が logout の削除を追い越せるようになり、消したはずの
 # セッションを書き戻してしまうため（回帰テストは vendor 側の cargo test --lib）。
 [patch.crates-io]
-apalis-postgres = { path = "vendor/apalis-postgres" }
 axum_session = { path = "vendor/axum_session" }
 
 [workspace.dependencies]
@@ -78,7 +73,7 @@ common = { path = "crates/common" }
 service = { path = "crates/service" }
 job = { path = "crates/job" }
 handler = { path = "crates/handler" }
-apalis = { version = "1.0.0-rc.9", features = ["limit", "retry", "tracing"] }
+apalis = { version = "1.5.0", features = ["limit", "retry", "tracing"] }
 axum = { workspace = true, features = ["multipart"] }
 axum_session = { version = "0.20.0" }
 axum_session_redispool = { version = "0.11.0" }
