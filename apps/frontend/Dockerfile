@@ -13,8 +13,9 @@
 
 ########## builder ##########
 FROM node:26-bookworm-slim AS builder
-# pnpm の版はルート package.json の packageManager フィールドに従わせる（二重管理を避ける）
-RUN corepack enable
+# pnpm の版はルート package.json の packageManager フィールドに従わせる（二重管理を避ける）。
+# Node 25 以降は corepack が本体から外れたため、npm から導入して有効化する。
+RUN npm install -g corepack && corepack enable
 WORKDIR /repo
 
 # ワークスペース一式をコピー（node_modules・dist 等は .dockerignore で除外済み）
