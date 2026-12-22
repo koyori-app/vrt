@@ -554,7 +554,7 @@ dependencies = [
  "chrono",
  "hkdf 0.13.0",
  "rand 0.10.4",
- "reqwest 0.13.4",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -572,7 +572,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "auth-core",
- "reqwest 0.13.4",
+ "reqwest 0.13.5",
  "serde",
 ]
 
@@ -584,7 +584,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "auth-core",
- "reqwest 0.13.4",
+ "reqwest 0.13.5",
  "serde",
 ]
 
@@ -778,7 +778,7 @@ dependencies = [
  "job",
  "libc",
  "redis",
- "reqwest 0.13.4",
+ "reqwest 0.13.5",
  "sea-orm",
  "serde",
  "serde_json",
@@ -787,7 +787,7 @@ dependencies = [
  "testcontainers-modules",
  "tokio",
  "tower",
- "tower-http 0.7.0",
+ "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -1083,7 +1083,7 @@ dependencies = [
  "futures",
  "futures-timer",
  "pin-project-lite",
- "reqwest 0.13.4",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1929,7 +1929,7 @@ dependencies = [
  "chrono",
  "forge-core",
  "jsonwebtoken",
- "reqwest 0.13.4",
+ "reqwest 0.13.5",
  "serde",
 ]
 
@@ -2186,7 +2186,7 @@ dependencies = [
  "hmac 0.13.0",
  "job",
  "payload",
- "reqwest 0.13.4",
+ "reqwest 0.13.5",
  "sea-orm",
  "serde",
  "serde_json",
@@ -2194,7 +2194,7 @@ dependencies = [
  "sha2 0.11.1",
  "subtle",
  "thiserror 2.0.21",
- "tower-http 0.7.0",
+ "tower-http 0.7.1",
  "tracing",
  "utoipa",
  "utoipa-axum",
@@ -2794,7 +2794,7 @@ dependencies = [
  "common",
  "entity",
  "payload",
- "reqwest 0.13.4",
+ "reqwest 0.13.5",
  "sea-orm",
  "serde",
  "serde_json",
@@ -4071,11 +4071,11 @@ dependencies = [
 
 [[package]]
 name = "reqwest"
-version = "0.13.4"
+version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "219c5811de6525e5416c7d5d53bb656d3afdbc6c5af816e0802bcfa42dbdc1c3"
+checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "cookie",
  "cookie_store",
@@ -4711,7 +4711,7 @@ dependencies = [
  "payload",
  "rand 0.10.4",
  "redis",
- "reqwest 0.13.4",
+ "reqwest 0.13.5",
  "sea-orm",
  "serde",
  "serde_json",
@@ -4720,7 +4720,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tower-http 0.7.0",
+ "tower-http 0.7.1",
  "tracing",
  "uuid",
  "zip",
@@ -5773,9 +5773,9 @@ dependencies = [
 
 [[package]]
 name = "tower-http"
-version = "0.7.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b11f75e912b0c2be01b63d8cf8057b8c3f97cf34abb3d431a3a4c8675498e233"
+checksum = "08a05a66a4fdd61cbbe0a1d755ffe0ca6aba159dd4820936a0ff8a8278245b9c"
 dependencies = [
  "bitflags",
  "bytes",
@@ -6183,7 +6183,7 @@ version = "0.1.3"
 dependencies = [
  "anyhow",
  "clap",
- "reqwest 0.13.4",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "sha2 0.11.1",
