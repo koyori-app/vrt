@@ -1,8 +1,8 @@
 use crate::{DatabasePool, SessionError, SessionStore};
-use chrono::Utc;
 #[cfg(feature = "key-store")]
 use fastbloom_rs::Deletable;
 use std::fmt::Debug;
+use time::OffsetDateTime;
 use tokio::time::sleep;
 
 pub async fn runner<T>(
@@ -28,7 +28,7 @@ where
             (timers.last_expiry_sweep, timers.last_database_expiry_sweep)
         };
 
-        let current_time = Utc::now();
+        let current_time = OffsetDateTime::now_utc();
 
         if last_sweep <= current_time && !session_store.config.memory.memory_lifespan.is_zero() {
             tracing::trace!("Session Memory Cleaning Started");
@@ -51,41 +51,7 @@ where
             // We do this to ensure that if Types that never got updated due to the newer timers that on memory unload
             // we ensure they get synced before unloading them from memory but only if the database/cookie has not expired.
             if session_store.is_persistent() {
-                // LOCAL PATCH: `DashMap::iter()` holds a shard read guard for as long as the
-                // iterator lives, and saving below awaits a database round trip per entry.
-                // Holding that guard across the await blocks every request that writes to the
-                // same shard (`insert` / `get_mut`) at the OS level via parking_lot, so a large
-                // sweep can wedge every Tokio worker and freeze the whole runtime.
-                //
-                // Snapshot the ids first and release the guards before awaiting. The value is
-                // re-read under the session lock inside `store_expired_session`: a snapshot
-                // taken here could otherwise be written back after a concurrent logout deleted
-                // the record, resurrecting the old credentials.
-                let expired: Vec<String> = session_store
-                    .inner
-                    .iter()
-                    .filter(|r| r.autoremove < current_time)
-                    .map(|r| r.key().clone())
-                    .collect();
-
-                for id in expired {
-                    match session_store.store_expired_session(&id, current_time).await {
-                        Ok(true) => {
-                            tracing::debug!("Session id {}: was saved to the database.", id)
-                        }
-                        Ok(false) => tracing::debug!(
-                            "Session id {}: was dropped or refreshed before the sweep saved it.",
-                            id
-                        ),
-                        Err(err) => {
-                            tracing::debug!(
-                                "Session Failed to save to Database with error: {}",
-                                err
-                            );
-                            break;
-                        }
-                    }
-                }
+                save_due_sessions(&session_store, current_time).await;
             }
 
             session_store
@@ -93,7 +59,7 @@ where
                 .retain(|_k, v| v.autoremove > current_time);
 
             session_store.timers.write().await.last_expiry_sweep =
-                Utc::now() + session_store.config.memory.purge_update;
+                OffsetDateTime::now_utc() + session_store.config.memory.purge_update;
 
             tracing::trace!("Session Memory Cleaning Finished");
         }
@@ -129,21 +95,178 @@ where
                 .write()
                 .await
                 .last_database_expiry_sweep =
-                Utc::now() + session_store.config.database.purge_database_update;
+                OffsetDateTime::now_utc() + session_store.config.database.purge_database_update;
 
             tracing::trace!("Session Database Cleaning Finished");
         }
 
         tracing::trace!("Session Manager is Sleeping");
-        sleep(
-            session_store
-                .config
-                .thread_sleep_duration
-                .to_std()
-                .unwrap_or_default(),
-        )
-        .await;
+        sleep(session_store.config.thread_sleep_duration.unsigned_abs()).await;
     }
 
     Ok(())
+}
+
+/// Saves every in-memory session that is due for unloading (`autoremove` passed)
+/// and not yet expired to the persistent store, stopping at the first failed save.
+///
+/// The due ids are collected first so no DashMap shard lock is held across
+/// the database await: a request writing a locked shard blocks its worker thread
+/// synchronously, which can stall the I/O driver the await itself needs and
+/// deadlock the runtime.
+///
+/// LOCAL PATCH: each id is re-read under the session lock in
+/// `store_expired_session` instead of cloning the value here, so a sweep cannot
+/// write back a session a concurrent logout deleted or overwrite a refresh.
+pub(crate) async fn save_due_sessions<T>(
+    session_store: &SessionStore<T>,
+    current_time: OffsetDateTime,
+) where
+    T: DatabasePool + Clone + Debug + Sync + Send + 'static,
+{
+    let due_ids: Vec<String> = session_store
+        .inner
+        .iter()
+        .filter(|r| r.autoremove < current_time && !r.expired())
+        .map(|r| r.key().clone())
+        .collect();
+
+    for id in due_ids {
+        match session_store.store_expired_session(&id, current_time).await {
+            Ok(true) => tracing::debug!("Session id {}: was saved to the database.", id),
+            Ok(false) => tracing::debug!(
+                "Session id {}: was dropped or refreshed before the sweep saved it.",
+                id
+            ),
+            Err(err) => {
+                tracing::debug!("Session Failed to save to Database with error: {}", err);
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::save_due_sessions;
+    use crate::{DatabaseError, DatabasePool, SessionConfig, SessionData, SessionStore};
+    use async_trait::async_trait;
+    use std::sync::mpsc;
+    use std::time::Duration as StdDuration;
+    use time::{Duration, OffsetDateTime};
+    use tokio::sync::watch;
+
+    /// A persistent store whose `store` awaits a timer before succeeding, and
+    /// publishes the id it is saving so the test can write that session's shard
+    /// while the save is suspended.
+    #[derive(Clone, Debug)]
+    struct SlowPool {
+        saving: watch::Sender<Option<String>>,
+    }
+
+    #[async_trait]
+    impl DatabasePool for SlowPool {
+        async fn initiate(&self, _table_name: &str) -> Result<(), DatabaseError> {
+            Ok(())
+        }
+        async fn count(&self, _table_name: &str) -> Result<i64, DatabaseError> {
+            Ok(0)
+        }
+        async fn store(
+            &self,
+            id: &str,
+            _session: &str,
+            _expires: i64,
+            _table_name: &str,
+        ) -> Result<(), DatabaseError> {
+            self.saving.send_replace(Some(id.to_owned()));
+            tokio::time::sleep(StdDuration::from_millis(50)).await;
+            Ok(())
+        }
+        async fn load(
+            &self,
+            _id: &str,
+            _table_name: &str,
+        ) -> Result<Option<String>, DatabaseError> {
+            Ok(None)
+        }
+        async fn delete_one_by_id(
+            &self,
+            _id: &str,
+            _table_name: &str,
+        ) -> Result<(), DatabaseError> {
+            Ok(())
+        }
+        async fn exists(&self, _id: &str, _table_name: &str) -> Result<bool, DatabaseError> {
+            Ok(false)
+        }
+        async fn delete_by_expiry(&self, _table_name: &str) -> Result<Vec<String>, DatabaseError> {
+            Ok(Vec::new())
+        }
+        async fn delete_all(&self, _table_name: &str) -> Result<(), DatabaseError> {
+            Ok(())
+        }
+        async fn get_ids(&self, _table_name: &str) -> Result<Vec<String>, DatabaseError> {
+            Ok(Vec::new())
+        }
+        fn auto_handles_expiry(&self) -> bool {
+            false
+        }
+    }
+
+    /// Runs the sweep's save step on a ONE-worker runtime while a second task
+    /// writes the very session being saved. If the save held that session's
+    /// DashMap shard lock across its `store` await, the writer would block the
+    /// only worker, the save's timer could never fire, and the runtime would hang;
+    /// the watchdog on this (non-runtime) thread turns that hang into a failure.
+    #[test]
+    fn save_due_sessions_does_not_hold_a_shard_lock_across_the_store_await() {
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .expect("build runtime");
+            runtime.block_on(async {
+                let (saving, mut saving_rx) = watch::channel(None);
+                let config = SessionConfig::default();
+                let store = SessionStore::new(Some(SlowPool { saving }), config.clone())
+                    .await
+                    .expect("build session store");
+
+                let now = OffsetDateTime::now_utc();
+                for n in 0..4 {
+                    let mut session = SessionData::new(format!("session-{n}"), true, &config);
+                    session.autoremove = now - Duration::minutes(1);
+                    session.expires = now + Duration::hours(1);
+                    store.inner.insert(session.id.clone(), session);
+                }
+
+                let sweeper = store.clone();
+                let sweep = tokio::spawn(async move { save_due_sessions(&sweeper, now).await });
+
+                let writer = store.clone();
+                let write = tokio::spawn(async move {
+                    let id = saving_rx
+                        .wait_for(Option::is_some)
+                        .await
+                        .expect("saving channel open")
+                        .clone()
+                        .expect("an id is being saved");
+                    let session = SessionData::new(id.clone(), true, &config);
+                    writer.inner.insert(id, session);
+                });
+
+                sweep.await.expect("sweep task");
+                write.await.expect("writer task");
+            });
+            done_tx.send(()).expect("report completion");
+        });
+
+        assert!(
+            done_rx.recv_timeout(StdDuration::from_secs(5)).is_ok(),
+            "the save step deadlocked against a concurrent write to the shard it was saving"
+        );
+    }
 }

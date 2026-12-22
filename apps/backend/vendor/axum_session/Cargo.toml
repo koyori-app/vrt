@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.78"
 name = "axum_session"
-version = "0.20.1"
+version = "0.23.1"
 authors = ["Andrew Wheeler <genusistimelord@gmail.com>"]
 build = false
 autolib = false
@@ -59,37 +59,29 @@ path = "src/lib.rs"
 # cargo fmt / cargo test が失敗し、ローカルパッチの回帰テストを走らせられない。
 
 [dependencies.aes-gcm]
-version = "0.10.3"
+version = "0.11.1"
 
 [dependencies.async-trait]
-version = "0.1.89"
+version = "0.1.92"
 
 [dependencies.axum]
 version = "0.8.9"
 
 [dependencies.base64]
-version = "0.22.1"
+version = "0.23.1"
 
 [dependencies.bytes]
-version = "1.11.1"
-
-[dependencies.chrono]
-version = "0.4.44"
-features = [
-    "clock",
-    "serde",
-]
-default-features = false
+version = "1.12.1"
 
 [dependencies.cookie]
-version = "0.18.1"
+version = "0.18.2"
 features = [
     "percent-encode",
     "private",
 ]
 
 [dependencies.dashmap]
-version = "6.1.0"
+version = "6.2.1"
 
 [dependencies.fastbloom-rs]
 version = "0.5.10"
@@ -99,35 +91,39 @@ optional = true
 version = "0.1.1"
 
 [dependencies.futures]
-version = "0.3.32"
+version = "0.3.34"
 
 [dependencies.hmac]
 version = "0.13.0"
 
 [dependencies.http]
-version = "1.4.0"
+version = "1.5.0"
 
 [dependencies.http-body]
-version = "1.0.1"
+version = "1.1.0"
 
 [dependencies.rand]
-version = "0.10.1"
+version = "0.10.3"
 
 [dependencies.serde]
-version = "1.0.228"
+version = "1.0.229"
 features = ["derive"]
 
 [dependencies.serde_json]
-version = "1.0.149"
+version = "1.0.154"
 
 [dependencies.sha2]
-version = "0.11.0"
+version = "0.11.1"
 
 [dependencies.thiserror]
-version = "2.0.18"
+version = "2.0.21"
+
+[dependencies.time]
+version = "0.3.55"
+features = ["serde"]
 
 [dependencies.tokio]
-version = "1.52.1"
+version = "1.54.1"
 features = ["full"]
 
 [dependencies.tower-layer]
@@ -140,7 +136,7 @@ version = "0.3.3"
 version = "0.1.44"
 
 [dependencies.uuid]
-version = "1.23.1"
+version = "1.29.2"
 features = [
     "serde",
     "v4",

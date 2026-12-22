@@ -2,7 +2,6 @@ use crate::{
     sec::encrypt, DatabasePool, Session, SessionConfig, SessionData, SessionError, SessionTimers,
 };
 use axum::extract::FromRequestParts;
-use chrono::{Duration, Utc};
 use dashmap::DashMap;
 #[cfg(feature = "key-store")]
 use fastbloom_rs::Deletable;
@@ -15,6 +14,7 @@ use std::{
     hash::{Hash, Hasher},
     sync::Arc,
 };
+use time::{Duration, OffsetDateTime};
 use tokio::sync::{Mutex, RwLock};
 
 /// LOCAL PATCH: セッション ID 単位で DB 操作を直列化するためのロック本数。
@@ -94,7 +94,9 @@ where
     #[inline]
     pub async fn new(client: Option<T>, config: SessionConfig) -> Result<Self, SessionError> {
         if let Some(client) = &client {
-            client.initiate(&config.database.table_name).await?
+            if config.database.initiate {
+                client.initiate(&config.database.table_name).await?
+            }
         }
 
         // If we have a database client then lets also get any SessionId's that Exist within the database
@@ -108,9 +110,9 @@ where
             config,
             timers: Arc::new(RwLock::new(SessionTimers {
                 // the first expiry sweep is scheduled one lifetime from start-up
-                last_expiry_sweep: Utc::now() + Duration::try_hours(1).unwrap_or_default(),
+                last_expiry_sweep: OffsetDateTime::now_utc() + Duration::hours(1),
                 // the first expiry sweep is scheduled one lifetime from start-up
-                last_database_expiry_sweep: Utc::now() + Duration::try_hours(6).unwrap_or_default(),
+                last_database_expiry_sweep: OffsetDateTime::now_utc() + Duration::hours(6),
             })),
             #[cfg(feature = "key-store")]
             filter: Arc::new(RwLock::new(filter)),
@@ -330,12 +332,17 @@ where
     pub(crate) async fn store_expired_session(
         &self,
         id: &str,
-        current_time: chrono::DateTime<Utc>,
+        current_time: OffsetDateTime,
     ) -> Result<bool, SessionError> {
         let _guard = self.session_lock(id).await;
 
         let session = match self.inner.get(id) {
-            Some(session) if session.autoremove < current_time && !session.expired() => {
+            Some(session)
+                if session.autoremove < current_time
+                    && !session.expired()
+                    && !session.destroy
+                    && !session.renew =>
+            {
                 session.clone()
             }
             _ => return Ok(false),
@@ -360,7 +367,7 @@ where
                     } else {
                         serde_json::to_string(session)?
                     },
-                    session.expires.timestamp(),
+                    session.expires.unix_timestamp(),
                     &self.config.database.table_name,
                 )
                 .await?;
@@ -588,7 +595,7 @@ where
     #[inline]
     pub fn verify(&self, id: String) -> Result<(), SessionError> {
         if let Some(instance) = self.inner.get(&id) {
-            if instance.expires < Utc::now() {
+            if instance.expires < OffsetDateTime::now_utc() {
                 Err(SessionError::OldSessionError)
             } else {
                 Ok(())
@@ -604,9 +611,9 @@ where
     pub fn update_database_expires(&self, id: String) -> Result<(), SessionError> {
         if let Some(mut instance) = self.inner.get_mut(&id) {
             if instance.longterm {
-                instance.expires = Utc::now() + self.config.max_lifespan;
+                instance.expires = OffsetDateTime::now_utc() + self.config.max_lifespan;
             } else {
-                instance.expires = Utc::now() + self.config.lifespan;
+                instance.expires = OffsetDateTime::now_utc() + self.config.lifespan;
             }
 
             Ok(())
@@ -620,7 +627,7 @@ where
     #[inline]
     pub fn update_memory_expires(&self, id: String) -> Result<(), SessionError> {
         if let Some(mut instance) = self.inner.get_mut(&id) {
-            instance.autoremove = Utc::now() + self.config.memory.memory_lifespan;
+            instance.autoremove = OffsetDateTime::now_utc() + self.config.memory.memory_lifespan;
 
             Ok(())
         } else {
@@ -820,7 +827,7 @@ mod tests {
         fn insert_swept(&self, id: &str, value: &str) {
             let mut session = SessionData::new(id.to_string(), true, &self.store.config);
             session.set("user", value);
-            session.autoremove = Utc::now() - Duration::try_minutes(5).unwrap_or_default();
+            session.autoremove = OffsetDateTime::now_utc() - Duration::minutes(5);
             self.store.inner.insert(id.to_string(), session);
         }
 
@@ -831,6 +838,14 @@ mod tests {
 
         fn record(&self, id: &str) -> Option<String> {
             self.pool.records.lock().expect("records").get(id).cloned()
+        }
+
+        /// DB に保存されたセッションの `user` の値。
+        fn record_user(&self, id: &str) -> Option<String> {
+            let raw = self.record(id)?;
+            let value: serde_json::Value = serde_json::from_str(&raw).expect("session json");
+            let encoded = value["data"]["user"].as_str()?;
+            serde_json::from_str(encoded).ok()
         }
 
         /// 期待する呼び出しが来るまで待つ。来なければ panic する。
@@ -947,13 +962,13 @@ mod tests {
 
                 let id = "swept-while-a-request-writes";
                 let mut session = SessionData::new(id.to_string(), true, &store.config);
-                session.autoremove = Utc::now() - Duration::try_minutes(5).unwrap_or_default();
+                session.autoremove = OffsetDateTime::now_utc() - Duration::minutes(5);
                 store.inner.insert(id.to_string(), session);
 
                 // 初回の掃除は起動の 1 時間後なので、期限を過去にして 1 周目で走らせる。
                 {
                     let mut timers = store.timers.write().await;
-                    let past = Utc::now() - Duration::try_seconds(1).unwrap_or_default();
+                    let past = OffsetDateTime::now_utc() - Duration::seconds(1);
                     timers.last_expiry_sweep = past;
                     timers.last_database_expiry_sweep = past;
                 }
@@ -986,7 +1001,7 @@ mod tests {
         // 掃除は対象の一覧を先に作るので、消えた後の id で呼ばれうる。
         let stored = fx
             .store
-            .store_expired_session(id, Utc::now())
+            .store_expired_session(id, OffsetDateTime::now_utc())
             .await
             .expect("sweep save");
 
@@ -1007,7 +1022,11 @@ mod tests {
         let sweep = tokio::spawn({
             let store = fx.store.clone();
             let id = id.clone();
-            async move { store.store_expired_session(&id, Utc::now()).await }
+            async move {
+                store
+                    .store_expired_session(&id, OffsetDateTime::now_utc())
+                    .await
+            }
         });
 
         // 掃除が保存に入る = セッションのロックを握ったところまで進める。
@@ -1056,7 +1075,11 @@ mod tests {
         let sweep = tokio::spawn({
             let store = fx.store.clone();
             let swept = swept.clone();
-            async move { store.store_expired_session(&swept, Utc::now()).await }
+            async move {
+                store
+                    .store_expired_session(&swept, OffsetDateTime::now_utc())
+                    .await
+            }
         });
         fx.wait_for_call(&format!("store:{swept}")).await;
 
@@ -1071,5 +1094,68 @@ mod tests {
 
         drop(held);
         sweep.await.expect("sweep task").expect("sweep save");
+    }
+
+    /// 掃除の対象として拾われた後に別リクエストが値を更新して期限を延ばしたら、
+    /// 古い値で書き戻さない。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refreshed_session_is_not_overwritten_with_stale_data() {
+        let fx = fixture().await;
+        let id = "refreshed";
+        fx.insert_swept(id, "old");
+
+        // 別リクエストが値を更新して autoremove を延ばし、DB へ保存する。
+        let refreshed = {
+            let mut session = fx.store.inner.get_mut(id).expect("swept session");
+            session.set("user", "new");
+            session.autoremove = OffsetDateTime::now_utc() + Duration::minutes(5);
+            session.clone()
+        };
+        fx.store
+            .store_session(&refreshed)
+            .await
+            .expect("store refresh");
+
+        let stored = fx
+            .store
+            .store_expired_session(id, OffsetDateTime::now_utc())
+            .await
+            .expect("sweep save");
+
+        assert!(
+            !stored,
+            "期限を延ばしたセッションを掃除が保存してはならない"
+        );
+        assert_eq!(fx.record_user(id).as_deref(), Some("new"));
+    }
+
+    /// destroy または renew が立ったセッションは、掃除が書き戻さない。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_marked_for_destroy_or_renew_is_not_saved_by_sweep() {
+        let fx = fixture().await;
+
+        for id in ["destroyed", "renewed"] {
+            fx.insert_swept(id, "old");
+            {
+                let mut session = fx.store.inner.get_mut(id).expect("swept session");
+                if id == "destroyed" {
+                    session.destroy();
+                } else {
+                    session.renew();
+                }
+            }
+
+            let stored = fx
+                .store
+                .store_expired_session(id, OffsetDateTime::now_utc())
+                .await
+                .expect("sweep save");
+
+            assert!(
+                !stored,
+                "{id}: destroy / renew 済みのセッションを保存してはならない"
+            );
+            assert_eq!(fx.record(id), None, "{id}: 保存されている");
+        }
     }
 }

@@ -684,38 +684,7 @@ dependencies = [
 
 [[package]]
 name = "axum_session"
-version = "0.20.1"
-dependencies = [
- "aes-gcm 0.10.3",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "cookie",
- "dashmap",
- "forwarded-header-value",
- "futures",
- "hmac 0.13.0",
- "http",
- "http-body",
- "rand 0.10.4",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "tokio",
- "tower-layer",
- "tower-service",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "axum_session"
 version = "0.23.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad830814452e2d7c9c92bbcd8fed3b277477531f84e64fa91c4ad180e2413e0"
 dependencies = [
  "aes-gcm 0.11.1",
  "async-trait",
@@ -744,12 +713,12 @@ dependencies = [
 
 [[package]]
 name = "axum_session_redispool"
-version = "0.11.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37414d0bc42b9aef5b779bb0b185d8c35a60320631e816116d2ff437ffde7a22"
+checksum = "d56e1c25040c246f32e52a7003340f0d3ab0ffa5c8871b42e7b0b2538f90806b"
 dependencies = [
  "async-trait",
- "axum_session 0.20.1",
+ "axum_session",
  "redis",
  "redis_pool",
 ]
@@ -761,7 +730,7 @@ dependencies = [
  "anyhow",
  "apalis",
  "axum",
- "axum_session 0.23.1",
+ "axum_session",
  "axum_session_redispool",
  "bytes",
  "chrono",
@@ -2176,7 +2145,7 @@ dependencies = [
  "apalis-postgres",
  "auth-core",
  "axum",
- "axum_session 0.23.1",
+ "axum_session",
  "axum_session_redispool",
  "bytes",
  "chrono",
