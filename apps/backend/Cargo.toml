@@ -74,6 +74,7 @@ service = { path = "crates/service" }
 job = { path = "crates/job" }
 handler = { path = "crates/handler" }
 apalis = { version = "1.5.0", features = ["limit", "retry", "tracing"] }
+apalis-core = { version = "1.5.0", default-features = false }
 axum = { workspace = true, features = ["multipart"] }
 axum_session = { version = "0.20.0" }
 axum_session_redispool = { version = "0.11.0" }

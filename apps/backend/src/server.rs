@@ -3,7 +3,10 @@ use std::time::Duration;
 
 use apalis::layers::WorkerBuilderExt;
 use apalis::layers::retry::RetryPolicy;
-use apalis::prelude::{BackendExt, WorkerBuilder};
+use apalis::prelude::{
+    Backend, BackendExt, EventListenerExt, EventListenerLayer, Identity, Stack, WorkerBuilder,
+};
+use apalis_core::backend::BackendConfig;
 use axum::{Router, http::HeaderValue, http::Method, middleware};
 use axum_session::{SameSite, SessionConfig, SessionLayer, SessionStore};
 use axum_session_redispool::SessionRedisPool;
@@ -18,7 +21,8 @@ use crate::supervision::{DRAIN_DEADLINE, SupervisedTask, TaskWatcher};
 use handler::AppState;
 use handler::middlewares::logging::logging_middleware;
 use job::liveness::{
-    ShutdownHeartbeatConfig, ShutdownHeartbeatError, wrap_with_shutdown_heartbeat,
+    ShutdownGateBackend, ShutdownHeartbeatConfig, ShutdownHeartbeatError,
+    wrap_with_shutdown_heartbeat,
 };
 use job::{JobState, RenderBuildStorage, RenderJobState};
 use job::{compare_build, github_status, github_webhook, render_build};
@@ -151,14 +155,14 @@ pub fn spawn_compare_build_worker_with_state(
     let pool = storage.pool().clone();
     let hb_config =
         ShutdownHeartbeatConfig::from_apalis_config(worker_id.clone(), storage.config());
-    let (backend, shutdown_signal, shutdown_heartbeat) = wrap_with_shutdown_heartbeat(
+    let (worker, shutdown_signal, shutdown_heartbeat) = prepare_shutdown_worker(
         storage.poll_with_interval(WORKER_POLL_INTERVAL),
         pool,
+        worker_id.clone(),
         hb_config,
         shutdown,
     );
-    let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(backend)
+    let worker = worker
         .retry(RetryPolicy::retries(compare_build::MAX_RETRIES))
         .enable_tracing()
         .concurrency(compare_build::WORKER_CONCURRENCY)
@@ -200,14 +204,14 @@ pub fn spawn_github_status_worker_with_state(
     let pool = storage.pool().clone();
     let hb_config =
         ShutdownHeartbeatConfig::from_apalis_config(worker_id.clone(), storage.config());
-    let (backend, shutdown_signal, shutdown_heartbeat) = wrap_with_shutdown_heartbeat(
+    let (worker, shutdown_signal, shutdown_heartbeat) = prepare_shutdown_worker(
         storage.poll_with_interval(WORKER_POLL_INTERVAL),
         pool,
+        worker_id.clone(),
         hb_config,
         shutdown,
     );
-    let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(backend)
+    let worker = worker
         .retry(RetryPolicy::retries(github_status::MAX_RETRIES))
         .enable_tracing()
         .concurrency(github_status::WORKER_CONCURRENCY)
@@ -255,14 +259,14 @@ pub fn spawn_render_build_worker_with_state(
     let pool = storage.pool().clone();
     let hb_config =
         ShutdownHeartbeatConfig::from_apalis_config(worker_id.clone(), storage.config());
-    let (backend, shutdown_signal, shutdown_heartbeat) = wrap_with_shutdown_heartbeat(
+    let (worker, shutdown_signal, shutdown_heartbeat) = prepare_shutdown_worker(
         storage.poll_with_interval(WORKER_POLL_INTERVAL),
         pool,
+        worker_id.clone(),
         hb_config,
         shutdown,
     );
-    let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(backend)
+    let worker = worker
         .retry(RetryPolicy::retries(render_build::MAX_RETRIES))
         .enable_tracing()
         .concurrency(render_build::WORKER_CONCURRENCY)
@@ -304,14 +308,14 @@ pub fn spawn_github_webhook_worker_with_state(
     let pool = storage.pool().clone();
     let hb_config =
         ShutdownHeartbeatConfig::from_apalis_config(worker_id.clone(), storage.config());
-    let (backend, shutdown_signal, shutdown_heartbeat) = wrap_with_shutdown_heartbeat(
+    let (worker, shutdown_signal, shutdown_heartbeat) = prepare_shutdown_worker(
         storage.poll_with_interval(WORKER_POLL_INTERVAL),
         pool,
+        worker_id.clone(),
         hb_config,
         shutdown,
     );
-    let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(backend)
+    let worker = worker
         .retry(RetryPolicy::retries(github_webhook::MAX_RETRIES))
         .enable_tracing()
         .concurrency(github_webhook::WORKER_CONCURRENCY)
@@ -324,6 +328,36 @@ pub fn spawn_github_webhook_worker_with_state(
         worker.run_until(shutdown_signal),
         shutdown_heartbeat,
     )
+}
+
+type ShutdownWorkerBuilder<B> = WorkerBuilder<
+    <B as BackendConfig>::Args,
+    ShutdownGateBackend<B>,
+    Stack<EventListenerLayer, Identity>,
+>;
+
+/// 停止ゲート・停止シグナル・停止中ハートビートと `Event::HeartBeat` の記録を
+/// 1 か所で組み立て、4 キューすべてで接続漏れが起きないようにする。
+fn prepare_shutdown_worker<B>(
+    backend: B,
+    pool: job::PgPool,
+    worker_id: String,
+    hb_config: ShutdownHeartbeatConfig,
+    shutdown: watch::Receiver<bool>,
+) -> (
+    ShutdownWorkerBuilder<B>,
+    impl std::future::Future<Output = Result<(), std::io::Error>> + Send + 'static,
+    impl std::future::Future<Output = ShutdownHeartbeatError> + Send + 'static,
+)
+where
+    B: Backend + BackendConfig,
+{
+    let (backend, tracker, shutdown_signal, shutdown_heartbeat) =
+        wrap_with_shutdown_heartbeat(backend, pool, hb_config, shutdown);
+    let worker = WorkerBuilder::new(worker_id)
+        .backend(backend)
+        .on_event(move |_, event| tracker.record_event(event));
+    (worker, shutdown_signal, shutdown_heartbeat)
 }
 
 fn spawn_worker_task<W, H>(

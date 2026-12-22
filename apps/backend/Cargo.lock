@@ -722,6 +722,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "apalis",
+ "apalis-core",
  "async-trait",
  "axum",
  "axum_session",

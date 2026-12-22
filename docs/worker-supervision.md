@@ -229,11 +229,12 @@ apalis の停止には停止タイムアウトが無い（`WorkerContext` は「
 apalis 1.5 ではハートビートとイベント排出が `Persisted::poll_ready` に統合され、停止要求後の完走待ちの間は `CallAll` が `poll_ready` を呼ばない。
 そのままだと完走に 300 秒以上かかるジョブが孤児回収され、別の runner に取り直される。
 
-- 各ワーカーは `liveness::ShutdownGateBackend` で包み、停止要求を受けた瞬間に新しい `poll_next` を止め、進行中の `poll_ready` がコミットして `apalis.workers` の行ロックを解放するのを待ってから（上限は `heartbeat_interval` を 50ms〜15 秒に丸めた時間）`CallAll` を停止させる。
-- 引き継いだ `liveness::maintain_shutdown_heartbeat` が `heartbeat_interval` ごとに `apalis.workers.last_seen` を更新する。ワーカーの `JoinHandle` と同じタスクで駆動するので、正常終了・異常終了・`abort` のどれでも即座に止まる。
-- 更新は `UPDATE` のみで新しい行は作らない。最初の更新は `heartbeat_interval` 待ってから行うため、アイドル停止では DB を触らない。
+- 各ワーカーは `liveness::ShutdownGateBackend` で包み、停止要求を受けた瞬間に新しい `poll_next` を止め、進行中の `poll_ready` がコミットして `apalis.workers` の行ロックを解放するのを待ってから（上限は `heartbeat_interval` を 50ms〜15 秒に丸めた時間と期限までの残り時間の半分の小さい方）`CallAll` を停止させる。
+- 引き継いだ `liveness::maintain_shutdown_heartbeat` が `apalis.workers.last_seen` を更新する。ワーカーの `JoinHandle` と同じタスクで駆動するので、正常終了・異常終了・`abort` のどれでも即座に止まる。
+- 更新は `UPDATE` のみで新しい行は作らない。最後の心拍から `heartbeat_interval` 経つまでは最初の更新を待つので、健全なアイドル停止では DB を触らない。
+- 期限の起点は、`WorkerBuilder::on_event` で観測した最後の `Event::HeartBeat`（apalis の `RegisterWorker` / `HeartBeat` 完了時刻）である。`State::Fetch` / `State::ProcessEvents` / `State::HeartBeat` のどこで詰まっていても同じ起点になる。停止中の更新に成功した場合はその試行開始時刻を新しい起点にする。
+- 静止待ち・初回を含む待機・すべての SQL 試行のタイムアウトを、`hard_budget = orphaned_duration - heartbeat_interval`（既定 270 秒）までの残り時間で制限する。停止要求の時点で既に期限を過ぎていれば、待機も SQL 発行もせず即座に打ち切る（アイドルワーカーが先に完走できるよう 1 回だけ poll を譲る）。
 - DB の一時エラーは警告を出して次の間隔で再試行する。成功しない状態が `orphaned_duration - 2 * heartbeat_interval`（既定 240 秒）を超えたら、孤児回収の 300 秒より前にワーカーを打ち切る。
-- この期限は停止要求時刻ではなく、停止要求より前に `poll_ready` が `Pending` になっていた場合はその開始時刻から `heartbeat_interval` 手前を起点にする。停止前から DB が無応答でも、最後に `last_seen` を書けた時刻から孤児回収の 300 秒以内に打ち切る。
 - 通常運転中は VRT 側から `last_seen` を一切更新しない。apalis 本体がスタックしたときは `watch_heartbeats` が従来どおり stale を検知する。
 
 ## 切り替えの順序

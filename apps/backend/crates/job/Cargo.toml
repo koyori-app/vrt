@@ -24,3 +24,6 @@ sqlx = { version = "0.9", default-features = false, features = ["postgres", "run
 tokio = { version = "1.52.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = { workspace = true }
 uuid = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+tokio = { version = "1.52.1", features = ["test-util"] }
