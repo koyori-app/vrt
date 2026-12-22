@@ -787,7 +787,7 @@ async fn shutdown_keeps_heartbeat_fresh_and_prevents_orphan_recovery_while_drain
     let queue = format!("compare_shutdown_hb_{}", uuid::Uuid::new_v4().simple());
     let storage = job::compare_build::build_storage_for_queue(&app.state.pg_pool, &queue);
     let mut config = storage.config().clone();
-    config.heartbeat_interval = Duration::from_millis(150);
+    config.heartbeat_interval = Duration::from_secs(1);
     config.missed_heartbeats = 3;
     let storage = Arc::new(storage.with_config(config));
     job::compare_build::enqueue(&storage, job::CompareBuildJob::new(build_id))
@@ -831,7 +831,7 @@ async fn shutdown_keeps_heartbeat_fresh_and_prevents_orphan_recovery_while_drain
     )
     .await;
     shutdown_tx.send(true).expect("send shutdown");
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    tokio::time::sleep(Duration::from_millis(3500)).await;
 
     let last_seen_after: f64 = scalar(
         &app,
@@ -844,7 +844,7 @@ async fn shutdown_keeps_heartbeat_fresh_and_prevents_orphan_recovery_while_drain
         "shutdown heartbeat must advance last_seen: {last_seen_at_shutdown} -> {last_seen_after}"
     );
     let requeued =
-        job::runner_protocol::reenqueue_orphaned(&app.state.db, &queue, Duration::from_millis(450))
+        job::runner_protocol::reenqueue_orphaned(&app.state.db, &queue, Duration::from_secs(3))
             .await
             .expect("reenqueue orphaned");
     assert_eq!(
@@ -881,13 +881,15 @@ async fn shutdown_keeps_heartbeat_fresh_and_prevents_orphan_recovery_while_drain
     .await;
     assert_eq!(build_status, "passed");
 
+    // 終了直前に発行済みのハートビートがドロップ後にコミットし得るので 1 間隔待ってから基準を取る。
+    tokio::time::sleep(Duration::from_millis(1200)).await;
     let last_seen_after_exit: f64 = scalar(
         &app,
         "SELECT EXTRACT(EPOCH FROM last_seen)::float8 AS value FROM apalis.workers WHERE id = $1",
         vec![worker_id.clone().into()],
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
     let last_seen_later: f64 = scalar(
         &app,
         "SELECT EXTRACT(EPOCH FROM last_seen)::float8 AS value FROM apalis.workers WHERE id = $1",

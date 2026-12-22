@@ -299,7 +299,8 @@ fn is_shutdown(shutdown: &watch::Receiver<bool>) -> bool {
 pub struct ShutdownGateBackend<B> {
     inner: B,
     shutdown: watch::Receiver<bool>,
-    ready_idle: watch::Sender<bool>,
+    /// `Some(t)` は `poll_ready` が `t` から `Pending` のままであることを表す。
+    ready_pending: watch::Sender<Option<Instant>>,
 }
 
 impl<B: Backend> Backend for ShutdownGateBackend<B> {
@@ -312,15 +313,19 @@ impl<B: Backend> Backend for ShutdownGateBackend<B> {
         worker: &WorkerContext,
     ) -> Poll<Result<(), Self::Error>> {
         let result = self.inner.poll_ready(cx, worker);
-        let idle = !result.is_pending();
-        self.ready_idle.send_if_modified(|current| {
-            if *current != idle {
-                *current = idle;
-                true
-            } else {
-                false
-            }
-        });
+        let pending = result.is_pending();
+        self.ready_pending
+            .send_if_modified(|current| match (current.is_some(), pending) {
+                (false, true) => {
+                    *current = Some(Instant::now());
+                    true
+                }
+                (true, false) => {
+                    *current = None;
+                    true
+                }
+                _ => false,
+            });
         result
     }
 
@@ -380,22 +385,22 @@ pub fn wrap_with_shutdown_heartbeat<B>(
     impl Future<Output = Result<(), std::io::Error>> + Send + 'static,
     impl Future<Output = ShutdownHeartbeatError> + Send + 'static,
 ) {
-    let (ready_idle_tx, ready_idle_rx) = watch::channel(true);
+    let (ready_pending_tx, ready_pending_rx) = watch::channel(None);
     let (quiesced_tx, quiesced_rx) = oneshot::channel::<Instant>();
     let gate = ShutdownGateBackend {
         inner: backend,
         shutdown: shutdown.clone(),
-        ready_idle: ready_idle_tx,
+        ready_pending: ready_pending_tx,
     };
     let shutdown_signal =
-        wait_for_quiesced_shutdown(shutdown, ready_idle_rx, quiesced_tx, config.clone());
+        wait_for_quiesced_shutdown(shutdown, ready_pending_rx, quiesced_tx, config.clone());
     let heartbeat = maintain_shutdown_heartbeat(pool, config, quiesced_rx);
     (gate, shutdown_signal, heartbeat)
 }
 
 async fn wait_for_quiesced_shutdown(
     mut shutdown: watch::Receiver<bool>,
-    mut ready_idle: watch::Receiver<bool>,
+    mut ready_pending: watch::Receiver<Option<Instant>>,
     quiesced_tx: oneshot::Sender<Instant>,
     config: ShutdownHeartbeatConfig,
 ) -> Result<(), std::io::Error> {
@@ -408,7 +413,7 @@ async fn wait_for_quiesced_shutdown(
     let quiesce_timeout = config
         .heartbeat_interval
         .clamp(Duration::from_millis(50), Duration::from_secs(15));
-    if tokio::time::timeout(quiesce_timeout, ready_idle.wait_for(|idle| *idle))
+    if tokio::time::timeout(quiesce_timeout, ready_pending.wait_for(|p| p.is_none()))
         .await
         .is_err()
     {
@@ -419,7 +424,14 @@ async fn wait_for_quiesced_shutdown(
             "shutdown: poll_ready did not become idle; proceeding"
         );
     }
-    let _ = quiesced_tx.send(shutdown_started);
+    // 停止前に詰まっていた poll_ready の開始（その最大 heartbeat_interval 前が
+    // 最後の成功）を期限の起点にし、DB 障害が停止前から続く場合も孤児回収より前に打ち切る。
+    let pending_since = *ready_pending.borrow();
+    let anchor = pending_since.map_or(shutdown_started, |since| since.min(shutdown_started));
+    let lease_start = anchor
+        .checked_sub(config.heartbeat_interval)
+        .unwrap_or(anchor);
+    let _ = quiesced_tx.send(lease_start);
     Ok(())
 }
 
@@ -1085,6 +1097,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quiesced_shutdown_anchors_lease_at_pending_poll_ready_start() {
+        let config = shutdown_config(Duration::from_millis(50), Duration::from_millis(400));
+        let pending_since = Instant::now() - Duration::from_secs(30);
+        let (_ready_tx, ready_rx) = watch::channel(Some(pending_since));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (quiesced_tx, mut quiesced_rx) = oneshot::channel::<Instant>();
+        let signal = wait_for_quiesced_shutdown(shutdown_rx, ready_rx, quiesced_tx, config.clone());
+        tokio::pin!(signal);
+        shutdown_tx.send(true).expect("send shutdown");
+        tokio::time::timeout(Duration::from_secs(1), &mut signal)
+            .await
+            .expect("shutdown resolves after quiesce timeout")
+            .expect("shutdown signal");
+        let lease_start = quiesced_rx.try_recv().expect("quiesced lease start");
+        assert_eq!(
+            lease_start,
+            pending_since - config.heartbeat_interval,
+            "lease must start before a poll_ready that was already pending at shutdown"
+        );
+    }
+
+    #[tokio::test]
     async fn shutdown_heartbeat_does_nothing_before_shutdown_and_after_drop() {
         let config = shutdown_config(Duration::from_millis(20), Duration::from_millis(400));
 
@@ -1193,7 +1227,7 @@ mod tests {
         );
         assert!(calls.load(Ordering::SeqCst) >= 5);
 
-        let abort_config = shutdown_config(Duration::from_millis(50), Duration::from_millis(400));
+        let abort_config = shutdown_config(Duration::from_millis(50), Duration::from_millis(600));
 
         // 連続エラーは孤児回収より前に打ち切る。
         let (tx, rx) = oneshot::channel::<Instant>();
@@ -1203,7 +1237,7 @@ mod tests {
         let error = tokio::time::timeout(Duration::from_secs(2), heartbeat)
             .await
             .expect("consecutive errors must abort");
-        assert!(error.elapsed >= Duration::from_millis(300));
+        assert!(error.elapsed >= Duration::from_millis(500));
         assert!(
             error.elapsed < abort_config.orphaned_duration,
             "abort must happen before orphan timeout: {:?}",
