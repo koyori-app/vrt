@@ -181,6 +181,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  openapi-typescript>typescript:peer: '-'
+
+packageExtensionsChecksum: sha256-ic5NwQjF6iCiBG0jLVon3v52kxDt/U6nr+XawO4hPkE=
+
 importers:
 
   .:
