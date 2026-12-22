@@ -130,7 +130,9 @@ pub type CompareBuildStorage = PostgresStorage<CompareBuildJob>;
 /// 「テスト A のワーカーがテスト B のジョブをロックしたままランタイムごと消える」
 /// という取りこぼしが起き、`reenqueue_orphaned`（既定 30s）まで復旧しない。
 pub fn build_storage_for_queue(pool: &PgPool, queue: &str) -> CompareBuildStorage {
-    PostgresStorage::new(pool).with_config(Config::default().queue(queue))
+    // 1 件ずつ取得する。複数件をまとめて取ると、同時実行枠が埋まっている間に
+    // バッファに残ったジョブがある間は apalis のハートビートと ack が止まる。
+    PostgresStorage::new(pool).with_config(Config::default().queue(queue).batch_size(1))
 }
 
 pub fn build_storage(pool: &PgPool) -> CompareBuildStorage {

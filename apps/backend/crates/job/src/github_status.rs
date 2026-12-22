@@ -48,7 +48,8 @@ pub struct GithubStatusJob {
 pub type GithubStatusStorage = PostgresStorage<GithubStatusJob>;
 
 pub fn build_storage_for_queue(pool: &PgPool, queue: &str) -> GithubStatusStorage {
-    PostgresStorage::new(pool).with_config(Config::default().queue(queue))
+    // 1 件ずつ取得する（理由は compare_build::build_storage_for_queue を参照）。
+    PostgresStorage::new(pool).with_config(Config::default().queue(queue).batch_size(1))
 }
 
 pub fn build_storage(pool: &PgPool) -> GithubStatusStorage {

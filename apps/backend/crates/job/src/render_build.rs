@@ -143,7 +143,9 @@ pub fn build_storage_for_queue(pool: &PgPool, queue: &str) -> RenderBuildStorage
     PostgresStorage::new(pool).with_config(
         Config::default()
             .queue(queue)
-            .batch_size(WORKER_CONCURRENCY),
+            // 同時実行数を上げても 1 件固定にする（複数件を取るとバッファに残る間
+            // ハートビートと ack が止まる）。
+            .batch_size(1),
     )
 }
 

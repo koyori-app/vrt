@@ -291,3 +291,41 @@ pub async fn setup_render_build_storage_with_queue(
 ) -> Result<Arc<RenderBuildStorage>, anyhow::Error> {
     render_build::setup_with_queue(pool, queue).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 取得件数は 1 件固定。複数件をまとめて取ると、バッファに残る間
+    /// ハートビートと ack が止まる。
+    #[tokio::test]
+    async fn every_queue_fetches_one_job_at_a_time() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/vrt")
+            .expect("lazy pool");
+        assert_eq!(
+            compare_build::build_storage_for_queue(&pool, "q")
+                .config()
+                .batch_size,
+            1
+        );
+        assert_eq!(
+            github_status::build_storage_for_queue(&pool, "q")
+                .config()
+                .batch_size,
+            1
+        );
+        assert_eq!(
+            github_webhook::build_storage_for_queue(&pool, "q")
+                .config()
+                .batch_size,
+            1
+        );
+        assert_eq!(
+            render_build::build_storage_for_queue(&pool, "q")
+                .config()
+                .batch_size,
+            1
+        );
+    }
+}
