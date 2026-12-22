@@ -11,6 +11,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -294,6 +295,75 @@ impl ShutdownHeartbeatConfig {
     }
 }
 
+#[derive(Debug, Default)]
+struct HeartbeatOriginState {
+    /// `Pending` をまたぐ進行中 `poll_ready` / `poll_close` の最初の入口時刻。
+    /// `Event::HeartBeat` 消費時、`Poll::Ready` 返却時、または panic 時に `None` へ戻す。
+    in_flight_since: Option<Instant>,
+    /// 現在実行中の `poll_ready` / `poll_close` の入口時刻（同一 poll 内で複数回
+    /// `Event::HeartBeat` が発火したときのフォールバック用）。
+    current_poll_entered: Option<Instant>,
+}
+
+/// `ShutdownGateBackend` の poll 開始時刻と `HeartbeatTracker` の完了通知を結び付け、
+/// DB の `last_seen` 以下であることが保証された単調時刻の下界を返す共有状態。
+#[derive(Clone, Debug, Default)]
+struct HeartbeatOrigin {
+    state: Arc<Mutex<HeartbeatOriginState>>,
+}
+
+struct PollGuard<'a> {
+    state: &'a Mutex<HeartbeatOriginState>,
+    entered: Instant,
+    completed: Option<bool>,
+}
+
+impl Drop for PollGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.current_poll_entered = None;
+        match self.completed {
+            Some(true) | None => state.in_flight_since = None,
+            Some(false) => {
+                state.in_flight_since.get_or_insert(self.entered);
+            }
+        }
+    }
+}
+
+impl HeartbeatOrigin {
+    /// `poll` の前後で入口時刻を記録・解放する。
+    ///
+    /// ロックは `poll()` 実行前に必ず解放するため、`poll()` 内で同期的に呼ばれる
+    /// `take_heartbeat_origin`（`Event::HeartBeat`）とデッドロックしない。
+    fn track_poll<T>(&self, poll: impl FnOnce() -> Poll<T>) -> Poll<T> {
+        let entered = Instant::now();
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.current_poll_entered = Some(entered);
+            state.in_flight_since.get_or_insert(entered);
+        }
+        let mut guard = PollGuard {
+            state: &self.state,
+            entered,
+            completed: None,
+        };
+        let result = poll();
+        guard.completed = Some(result.is_ready());
+        result
+    }
+
+    /// `Event::HeartBeat` 確認時に、その操作開始前の下界時刻を取り出して消費する。
+    fn take_heartbeat_origin(&self) -> Instant {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .in_flight_since
+            .take()
+            .or(state.current_poll_entered)
+            .unwrap_or_else(Instant::now)
+    }
+}
+
 /// apalis 本体が完了させた最新のハートビート時刻を記録するハンドル。
 ///
 /// `WorkerBuilder::on_event` に接続し、停止引き継ぎ時のリース起点として使う。
@@ -301,19 +371,23 @@ impl ShutdownHeartbeatConfig {
 #[derive(Clone, Debug)]
 pub struct HeartbeatTracker {
     last_heartbeat: watch::Sender<Option<Instant>>,
+    origin: HeartbeatOrigin,
 }
 
 impl HeartbeatTracker {
-    /// `Event::HeartBeat` を受けたときに現在時刻を記録する。
+    /// `Event::HeartBeat` を受けたときに操作開始前の下界時刻を記録する。
     pub fn record_event(&self, event: &Event) {
         if matches!(event, Event::HeartBeat) {
             self.record_heartbeat();
         }
     }
 
-    /// ハートビート成功時刻を現在時刻で記録する。
+    /// ハートビート成功の確認で、操作開始前の下界時刻を記録する。
     pub fn record_heartbeat(&self) {
-        self.last_heartbeat.send_replace(Some(Instant::now()));
+        let origin = self.origin.take_heartbeat_origin();
+        self.last_heartbeat.send_modify(|current| {
+            *current = Some(current.map_or(origin, |prev| prev.max(origin)));
+        });
     }
 }
 
@@ -362,6 +436,7 @@ pub struct ShutdownGateBackend<B> {
     inner: B,
     shutdown: watch::Receiver<bool>,
     ready_idle: watch::Sender<bool>,
+    origin: HeartbeatOrigin,
 }
 
 impl<B: Backend> Backend for ShutdownGateBackend<B> {
@@ -373,7 +448,7 @@ impl<B: Backend> Backend for ShutdownGateBackend<B> {
         cx: &mut Context<'_>,
         worker: &WorkerContext,
     ) -> Poll<Result<(), Self::Error>> {
-        let result = self.inner.poll_ready(cx, worker);
+        let result = self.origin.track_poll(|| self.inner.poll_ready(cx, worker));
         let idle = result.is_ready();
         self.ready_idle.send_if_modified(|current| {
             if *current != idle {
@@ -402,7 +477,7 @@ impl<B: Backend> Backend for ShutdownGateBackend<B> {
         cx: &mut Context<'_>,
         worker: &WorkerContext,
     ) -> Poll<Result<(), Self::Error>> {
-        self.inner.poll_close(cx, worker)
+        self.origin.track_poll(|| self.inner.poll_close(cx, worker))
     }
 }
 
@@ -446,13 +521,16 @@ pub fn wrap_with_shutdown_heartbeat<B>(
     let (ready_idle_tx, ready_idle_rx) = watch::channel(true);
     let (last_hb_tx, last_hb_rx) = watch::channel(None);
     let (quiesced_tx, quiesced_rx) = oneshot::channel::<Instant>();
+    let origin = HeartbeatOrigin::default();
     let gate = ShutdownGateBackend {
         inner: backend,
         shutdown: shutdown.clone(),
         ready_idle: ready_idle_tx,
+        origin: origin.clone(),
     };
     let tracker = HeartbeatTracker {
         last_heartbeat: last_hb_tx,
+        origin,
     };
     let shutdown_signal = wait_for_quiesced_shutdown(
         shutdown,
@@ -1188,6 +1266,193 @@ mod tests {
         fn middleware(&mut self, _worker: &mut WorkerContext) -> Self::Layer {}
     }
 
+    /// 最初の `poll_ready` で `Pending` のまま止まり（`BEGIN` で `last_seen` が
+    /// 確定した状態を模擬）、外部トリガー後に `Event::HeartBeat` と `Ready(Ok)` を返す。
+    struct DelayedHeartbeatBackend {
+        state: Arc<DelayedHeartbeatState>,
+    }
+
+    struct DelayedHeartbeatState {
+        pending: AtomicBool,
+        completed: AtomicBool,
+        waker: Mutex<Option<Waker>>,
+        entered: watch::Sender<Option<Instant>>,
+    }
+
+    impl DelayedHeartbeatBackend {
+        fn new() -> (
+            Self,
+            Arc<DelayedHeartbeatState>,
+            watch::Receiver<Option<Instant>>,
+        ) {
+            let (entered_tx, entered_rx) = watch::channel(None);
+            let state = Arc::new(DelayedHeartbeatState {
+                pending: AtomicBool::new(true),
+                completed: AtomicBool::new(false),
+                waker: Mutex::new(None),
+                entered: entered_tx,
+            });
+            (
+                Self {
+                    state: state.clone(),
+                },
+                state,
+                entered_rx,
+            )
+        }
+    }
+
+    impl DelayedHeartbeatState {
+        fn release(&self) {
+            self.pending.store(false, Ordering::SeqCst);
+            if let Some(waker) = self.waker.lock().unwrap().take() {
+                waker.wake();
+            }
+        }
+    }
+
+    impl Backend for DelayedHeartbeatBackend {
+        type Task = apalis_core::task::Task<()>;
+        type Error = std::io::Error;
+
+        fn poll_ready(
+            &mut self,
+            cx: &mut Context<'_>,
+            worker: &WorkerContext,
+        ) -> Poll<Result<(), Self::Error>> {
+            if self.state.pending.load(Ordering::SeqCst) {
+                self.state.entered.send_if_modified(|entered| {
+                    if entered.is_none() {
+                        *entered = Some(Instant::now());
+                        true
+                    } else {
+                        false
+                    }
+                });
+                *self.state.waker.lock().unwrap() = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            if !self.state.completed.swap(true, Ordering::SeqCst) {
+                worker.heartbeat(cx);
+            }
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_next(
+            &mut self,
+            _cx: &mut Context<'_>,
+            _worker: &WorkerContext,
+        ) -> Poll<Option<Result<Self::Task, Self::Error>>> {
+            Poll::Pending
+        }
+
+        fn poll_close(
+            &mut self,
+            _cx: &mut Context<'_>,
+            _worker: &WorkerContext,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl BackendConfig for DelayedHeartbeatBackend {
+        type Args = ();
+        type Id = ();
+        type Kind = apalis_core::backend::finalize::Ephemeral;
+        type Config = ();
+        type Layer = ();
+
+        fn config(&self) -> &Self::Config {
+            &()
+        }
+
+        fn middleware(&mut self, _worker: &mut WorkerContext) -> Self::Layer {}
+    }
+
+    #[derive(Clone, Copy)]
+    struct PollAction {
+        heartbeat: bool,
+        pending: bool,
+    }
+
+    fn action(heartbeat: bool, pending: bool) -> PollAction {
+        PollAction { heartbeat, pending }
+    }
+
+    struct ScriptedBackend {
+        ready: std::collections::VecDeque<PollAction>,
+        close: PollAction,
+        /// `WorkerBuilder::on_event` で接続する代わりに、発火と同時に記録する。
+        tracker: HeartbeatTracker,
+    }
+
+    impl ScriptedBackend {
+        fn new(
+            ready: impl IntoIterator<Item = PollAction>,
+            close: PollAction,
+            tracker: HeartbeatTracker,
+        ) -> Self {
+            Self {
+                ready: ready.into_iter().collect(),
+                close,
+                tracker,
+            }
+        }
+
+        fn next_action(actions: &mut std::collections::VecDeque<PollAction>) -> PollAction {
+            actions.pop_front().unwrap_or_else(|| action(false, false))
+        }
+
+        fn emit_heartbeat(&self, cx: &mut Context<'_>, worker: &WorkerContext) {
+            worker.heartbeat(cx);
+            self.tracker.record_event(&Event::HeartBeat);
+        }
+    }
+
+    impl Backend for ScriptedBackend {
+        type Task = apalis_core::task::Task<()>;
+        type Error = std::io::Error;
+
+        fn poll_ready(
+            &mut self,
+            cx: &mut Context<'_>,
+            worker: &WorkerContext,
+        ) -> Poll<Result<(), Self::Error>> {
+            let action = Self::next_action(&mut self.ready);
+            if action.heartbeat {
+                self.emit_heartbeat(cx, worker);
+            }
+            if action.pending {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        fn poll_next(
+            &mut self,
+            _cx: &mut Context<'_>,
+            _worker: &WorkerContext,
+        ) -> Poll<Option<Result<Self::Task, Self::Error>>> {
+            Poll::Pending
+        }
+
+        fn poll_close(
+            &mut self,
+            cx: &mut Context<'_>,
+            worker: &WorkerContext,
+        ) -> Poll<Result<(), Self::Error>> {
+            if self.close.heartbeat {
+                self.emit_heartbeat(cx, worker);
+            }
+            if self.close.pending {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+
     fn lazy_pool() -> PgPool {
         sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/vrt")
@@ -1222,6 +1487,7 @@ mod tests {
         let (last_hb_tx, last_hb_rx) = watch::channel(None);
         let tracker = HeartbeatTracker {
             last_heartbeat: last_hb_tx,
+            origin: HeartbeatOrigin::default(),
         };
         (ready_tx, ready_rx, tracker, last_hb_rx)
     }
@@ -1748,5 +2014,312 @@ mod tests {
             "an idle worker must finish before an already-expired heartbeat aborts it"
         );
         assert_eq!(worker_polls.load(Ordering::SeqCst), 2);
+    }
+
+    struct DelayedWorkerHarness {
+        shutdown_tx: watch::Sender<bool>,
+        state: Arc<DelayedHeartbeatState>,
+        tracker: HeartbeatTracker,
+        quiesced_rx: oneshot::Receiver<Instant>,
+        handle: tokio::task::JoinHandle<Result<(), apalis_core::error::WorkerError>>,
+    }
+
+    /// `poll_ready` が `Pending` に入った（`last_seen` が確定した）状態でワーカーを起動する。
+    async fn spawn_delayed_heartbeat_worker(
+        config: ShutdownHeartbeatConfig,
+    ) -> DelayedWorkerHarness {
+        use apalis::prelude::{EventListenerExt, WorkerBuilder};
+
+        async fn noop(_: ()) {}
+
+        let (backend, state, mut entered_rx) = DelayedHeartbeatBackend::new();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (ready_idle_tx, ready_idle_rx) = watch::channel(true);
+        let (last_hb_tx, last_hb_rx) = watch::channel(None);
+        let (quiesced_tx, quiesced_rx) = oneshot::channel::<Instant>();
+        let origin = HeartbeatOrigin::default();
+        let gate = ShutdownGateBackend {
+            inner: backend,
+            shutdown: shutdown_rx.clone(),
+            ready_idle: ready_idle_tx,
+            origin: origin.clone(),
+        };
+        let tracker = HeartbeatTracker {
+            last_heartbeat: last_hb_tx,
+            origin,
+        };
+        let worker = WorkerBuilder::new("test-worker")
+            .backend(gate)
+            .on_event({
+                let tracker = tracker.clone();
+                move |_, event| tracker.record_event(event)
+            })
+            .build(noop);
+        let signal =
+            wait_for_quiesced_shutdown(shutdown_rx, ready_idle_rx, last_hb_rx, quiesced_tx, config);
+        let handle = tokio::spawn(worker.run_until(signal));
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            entered_rx.wait_for(|entered| entered.is_some()),
+        )
+        .await
+        .expect("poll_ready enters pending")
+        .expect("entered sender alive");
+        DelayedWorkerHarness {
+            shutdown_tx,
+            state,
+            tracker,
+            quiesced_rx,
+            handle,
+        }
+    }
+
+    async fn release_delayed_heartbeat(harness: &DelayedWorkerHarness, expected: Instant) {
+        let mut hb_wait = harness.tracker.last_heartbeat.subscribe();
+        harness.state.release();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            hb_wait.wait_for(|last| last.is_some()),
+        )
+        .await
+        .expect("delayed heartbeat commit observed")
+        .expect("heartbeat tracker alive");
+        assert_eq!(*hb_wait.borrow(), Some(expected));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_aborts_before_orphan_timeout_when_heartbeat_commit_notification_is_delayed() {
+        let config = production_config();
+        let tx_started = Instant::now();
+        let harness = spawn_delayed_heartbeat_worker(config.clone()).await;
+
+        tokio::time::advance(Duration::from_secs(100)).await;
+        release_delayed_heartbeat(&harness, tx_started).await;
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let heartbeat =
+            maintain_shutdown_heartbeat_after_quiesce(config.clone(), harness.quiesced_rx, || {
+                std::future::pending::<Result<u64, sqlx::Error>>()
+            });
+        tokio::pin!(heartbeat);
+        harness.shutdown_tx.send(true).expect("send shutdown");
+        let error = tokio::time::timeout(Duration::from_secs(400), &mut heartbeat)
+            .await
+            .expect("a delayed heartbeat must still abort before orphan timeout");
+        assert_eq!(
+            Instant::now().duration_since(tx_started),
+            Duration::from_secs(260)
+        );
+        assert_eq!(error.elapsed, Duration::from_secs(260));
+        assert!(error.elapsed < config.orphaned_duration);
+        let _ = tokio::time::timeout(Duration::from_secs(10), harness.handle).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_aborts_immediately_when_delayed_heartbeat_commit_already_exceeded_hard_budget()
+     {
+        let config = production_config();
+        let tx_started = Instant::now();
+        let harness = spawn_delayed_heartbeat_worker(config.clone()).await;
+
+        tokio::time::advance(Duration::from_secs(275)).await;
+        release_delayed_heartbeat(&harness, tx_started).await;
+
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_touch = calls.clone();
+        let touch = move || {
+            calls_for_touch.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<Result<u64, sqlx::Error>>()
+        };
+        let heartbeat =
+            maintain_shutdown_heartbeat_after_quiesce(config.clone(), harness.quiesced_rx, touch);
+        tokio::pin!(heartbeat);
+        harness.shutdown_tx.send(true).expect("send shutdown");
+        let error = tokio::time::timeout(Duration::from_secs(1), &mut heartbeat)
+            .await
+            .expect("an already-expired delayed heartbeat must abort immediately");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(error.consecutive_failures, 0);
+        assert_eq!(error.elapsed, Duration::from_secs(280));
+        assert_eq!(
+            Instant::now().duration_since(tx_started),
+            Duration::from_secs(280)
+        );
+        assert!(error.elapsed < config.orphaned_duration);
+        let _ = tokio::time::timeout(Duration::from_secs(10), harness.handle).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_quiesce_anchors_delayed_heartbeat_completed_during_quiesce_at_start_time() {
+        let config = production_config();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (ready_idle_tx, ready_idle_rx) = watch::channel(true);
+        let (last_hb_tx, last_hb_rx) = watch::channel(None);
+        let (quiesced_tx, quiesced_rx) = oneshot::channel::<Instant>();
+        let origin = HeartbeatOrigin::default();
+        let tracker = HeartbeatTracker {
+            last_heartbeat: last_hb_tx,
+            origin: origin.clone(),
+        };
+        let mut gate = ShutdownGateBackend {
+            inner: ScriptedBackend::new(
+                [
+                    action(true, false),
+                    action(false, true),
+                    action(true, false),
+                ],
+                action(false, false),
+                tracker.clone(),
+            ),
+            shutdown: shutdown_rx.clone(),
+            ready_idle: ready_idle_tx,
+            origin,
+        };
+        let worker = WorkerContext::new("test-worker");
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        assert!(matches!(
+            gate.poll_ready(&mut cx, &worker),
+            Poll::Ready(Ok(()))
+        ));
+        tokio::time::advance(Duration::from_secs(30)).await;
+        let tx1_started = Instant::now();
+        assert!(gate.poll_ready(&mut cx, &worker).is_pending());
+        tokio::time::advance(Duration::from_secs(100)).await;
+
+        let signal = tokio::spawn(wait_for_quiesced_shutdown(
+            shutdown_rx,
+            ready_idle_rx,
+            last_hb_rx,
+            quiesced_tx,
+            config.clone(),
+        ));
+        shutdown_tx.send(true).expect("send shutdown");
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(matches!(
+            gate.poll_ready(&mut cx, &worker),
+            Poll::Ready(Ok(()))
+        ));
+        tokio::task::yield_now().await;
+        tokio::time::timeout(Duration::from_secs(30), signal)
+            .await
+            .expect("shutdown resolves after poll_ready becomes idle")
+            .expect("join shutdown signal")
+            .expect("shutdown signal");
+        let lease_start = quiesced_rx.await.expect("quiesced lease start");
+        assert_eq!(lease_start, tx1_started);
+        assert_eq!(*tracker.last_heartbeat.borrow(), Some(tx1_started));
+
+        let (tx, rx) = oneshot::channel::<Instant>();
+        tx.send(lease_start).expect("send lease start");
+        let heartbeat = maintain_shutdown_heartbeat_after_quiesce(config.clone(), rx, || {
+            std::future::pending::<Result<u64, sqlx::Error>>()
+        });
+        let error = tokio::time::timeout(Duration::from_secs(400), heartbeat)
+            .await
+            .expect("a delayed heartbeat completed during quiesce must still abort before orphan timeout");
+        assert_eq!(error.elapsed, Duration::from_secs(255));
+        assert!(error.elapsed < config.orphaned_duration);
+        assert_eq!(
+            Instant::now().duration_since(tx1_started),
+            Duration::from_secs(255)
+        );
+        assert!(
+            Instant::now().duration_since(tx1_started) < config.orphaned_duration,
+            "must abort before real last_seen + orphaned_duration"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn heartbeat_origin_tracks_non_heartbeat_pending_chained_pending_and_poll_close() {
+        let worker = WorkerContext::new("test-worker");
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        fn origin_harness(
+            ready: impl IntoIterator<Item = PollAction>,
+            close: PollAction,
+        ) -> (
+            ShutdownGateBackend<ScriptedBackend>,
+            HeartbeatTracker,
+            watch::Receiver<Option<Instant>>,
+        ) {
+            let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+            let (ready_tx, _ready_rx) = watch::channel(true);
+            let (hb_tx, hb_rx) = watch::channel(None);
+            let origin = HeartbeatOrigin::default();
+            let tracker = HeartbeatTracker {
+                last_heartbeat: hb_tx,
+                origin: origin.clone(),
+            };
+            let gate = ShutdownGateBackend {
+                inner: ScriptedBackend::new(ready, close, tracker.clone()),
+                shutdown: shutdown_rx,
+                ready_idle: ready_tx,
+                origin,
+            };
+            (gate, tracker, hb_rx)
+        }
+
+        // A: 非心拍の Pending は Ready でクリアされ、次の心拍は新しい poll の入口時刻を使う。
+        let (mut gate, _tracker, hb_rx) = origin_harness(
+            [
+                action(false, true),
+                action(false, false),
+                action(false, true),
+                action(true, false),
+            ],
+            action(false, false),
+        );
+        let t0 = Instant::now();
+        assert!(gate.poll_ready(&mut cx, &worker).is_pending());
+        tokio::time::advance(Duration::from_secs(50)).await;
+        assert!(matches!(
+            gate.poll_ready(&mut cx, &worker),
+            Poll::Ready(Ok(()))
+        ));
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let t60 = Instant::now();
+        assert!(gate.poll_ready(&mut cx, &worker).is_pending());
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(matches!(
+            gate.poll_ready(&mut cx, &worker),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(*hb_rx.borrow(), Some(t60));
+        assert_ne!(t60, t0);
+
+        // B: 同一 poll 内で心拍発火直後に Pending を返しても、次はその poll の入口時刻を使う。
+        let (mut gate, _tracker, hb_rx) = origin_harness(
+            [action(false, true), action(true, true), action(true, false)],
+            action(false, false),
+        );
+        let t0 = Instant::now();
+        assert!(gate.poll_ready(&mut cx, &worker).is_pending());
+        tokio::time::advance(Duration::from_secs(40)).await;
+        let t40 = Instant::now();
+        assert!(gate.poll_ready(&mut cx, &worker).is_pending());
+        assert_eq!(*hb_rx.borrow(), Some(t0));
+        tokio::time::advance(Duration::from_secs(40)).await;
+        assert!(matches!(
+            gate.poll_ready(&mut cx, &worker),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(*hb_rx.borrow(), Some(t40));
+
+        // C: poll_ready で Pending のまま poll_close へ引き継いだ心拍も元の入口時刻を使う。
+        let (mut gate, _tracker, hb_rx) =
+            origin_harness([action(false, true)], action(true, false));
+        let t0 = Instant::now();
+        assert!(gate.poll_ready(&mut cx, &worker).is_pending());
+        tokio::time::advance(Duration::from_secs(90)).await;
+        assert!(matches!(
+            gate.poll_close(&mut cx, &worker),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(*hb_rx.borrow(), Some(t0));
     }
 }
