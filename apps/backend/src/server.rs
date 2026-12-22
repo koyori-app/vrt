@@ -17,6 +17,9 @@ use utoipa_scalar::{Scalar, Servable};
 use crate::supervision::{DRAIN_DEADLINE, SupervisedTask, TaskWatcher};
 use handler::AppState;
 use handler::middlewares::logging::logging_middleware;
+use job::liveness::{
+    ShutdownHeartbeatConfig, ShutdownHeartbeatError, wrap_with_shutdown_heartbeat,
+};
 use job::{JobState, RenderBuildStorage, RenderJobState};
 use job::{compare_build, github_status, github_webhook, render_build};
 
@@ -145,19 +148,29 @@ pub fn spawn_compare_build_worker_with_state(
     let worker_id = worker_name(&queue);
     info!(%queue, worker = %worker_id, "starting compare_build worker");
 
+    let pool = storage.pool().clone();
+    let hb_config =
+        ShutdownHeartbeatConfig::from_apalis_config(worker_id.clone(), storage.config());
+    let (backend, shutdown_signal, shutdown_heartbeat) = wrap_with_shutdown_heartbeat(
+        storage.poll_with_interval(WORKER_POLL_INTERVAL),
+        pool,
+        hb_config,
+        shutdown,
+    );
     let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(storage.poll_with_interval(WORKER_POLL_INTERVAL))
+        .backend(backend)
         .retry(RetryPolicy::retries(compare_build::MAX_RETRIES))
         .enable_tracing()
         .concurrency(compare_build::WORKER_CONCURRENCY)
         .data(job_state)
         .build(compare_build::process);
 
-    SpawnedWorker {
+    spawn_worker_task(
         queue,
-        worker_id: worker_id.clone(),
-        handle: tokio::spawn(async move { worker.run_until(wait_for_shutdown(shutdown)).await }),
-    }
+        worker_id,
+        worker.run_until(shutdown_signal),
+        shutdown_heartbeat,
+    )
 }
 
 /// `GithubStatusJob` のワーカーを spawn する（ワーカー名の一意性は [`worker_name`] 参照）。
@@ -184,19 +197,29 @@ pub fn spawn_github_status_worker_with_state(
     let worker_id = worker_name(&queue);
     info!(%queue, worker = %worker_id, "starting github_status worker");
 
+    let pool = storage.pool().clone();
+    let hb_config =
+        ShutdownHeartbeatConfig::from_apalis_config(worker_id.clone(), storage.config());
+    let (backend, shutdown_signal, shutdown_heartbeat) = wrap_with_shutdown_heartbeat(
+        storage.poll_with_interval(WORKER_POLL_INTERVAL),
+        pool,
+        hb_config,
+        shutdown,
+    );
     let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(storage.poll_with_interval(WORKER_POLL_INTERVAL))
+        .backend(backend)
         .retry(RetryPolicy::retries(github_status::MAX_RETRIES))
         .enable_tracing()
         .concurrency(github_status::WORKER_CONCURRENCY)
         .data(job_state)
         .build(github_status::process);
 
-    SpawnedWorker {
+    spawn_worker_task(
         queue,
-        worker_id: worker_id.clone(),
-        handle: tokio::spawn(async move { worker.run_until(wait_for_shutdown(shutdown)).await }),
-    }
+        worker_id,
+        worker.run_until(shutdown_signal),
+        shutdown_heartbeat,
+    )
 }
 
 /// `RenderBuildJob` のワーカーを spawn する（ワーカー名の一意性は [`worker_name`] 参照）。
@@ -229,19 +252,29 @@ pub fn spawn_render_build_worker_with_state(
         .get_or_insert_with(|| worker_id.clone());
     info!(%queue, worker = %worker_id, "starting render_build worker");
 
+    let pool = storage.pool().clone();
+    let hb_config =
+        ShutdownHeartbeatConfig::from_apalis_config(worker_id.clone(), storage.config());
+    let (backend, shutdown_signal, shutdown_heartbeat) = wrap_with_shutdown_heartbeat(
+        storage.poll_with_interval(WORKER_POLL_INTERVAL),
+        pool,
+        hb_config,
+        shutdown,
+    );
     let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(storage.poll_with_interval(WORKER_POLL_INTERVAL))
+        .backend(backend)
         .retry(RetryPolicy::retries(render_build::MAX_RETRIES))
         .enable_tracing()
         .concurrency(render_build::WORKER_CONCURRENCY)
         .data(job_state)
         .build(render_build::process);
 
-    SpawnedWorker {
+    spawn_worker_task(
         queue,
-        worker_id: worker_id.clone(),
-        handle: tokio::spawn(async move { worker.run_until(wait_for_shutdown(shutdown)).await }),
-    }
+        worker_id,
+        worker.run_until(shutdown_signal),
+        shutdown_heartbeat,
+    )
 }
 
 /// `GithubWebhookJob` のワーカーを spawn する。
@@ -268,18 +301,55 @@ pub fn spawn_github_webhook_worker_with_state(
     let worker_id = worker_name(&queue);
     info!(%queue, worker = %worker_id, "starting github_webhook worker");
 
+    let pool = storage.pool().clone();
+    let hb_config =
+        ShutdownHeartbeatConfig::from_apalis_config(worker_id.clone(), storage.config());
+    let (backend, shutdown_signal, shutdown_heartbeat) = wrap_with_shutdown_heartbeat(
+        storage.poll_with_interval(WORKER_POLL_INTERVAL),
+        pool,
+        hb_config,
+        shutdown,
+    );
     let worker = WorkerBuilder::new(worker_id.clone())
-        .backend(storage.poll_with_interval(WORKER_POLL_INTERVAL))
+        .backend(backend)
         .retry(RetryPolicy::retries(github_webhook::MAX_RETRIES))
         .enable_tracing()
         .concurrency(github_webhook::WORKER_CONCURRENCY)
         .data(job_state)
         .build(github_webhook::process);
 
+    spawn_worker_task(
+        queue,
+        worker_id,
+        worker.run_until(shutdown_signal),
+        shutdown_heartbeat,
+    )
+}
+
+fn spawn_worker_task<W, H>(
+    queue: String,
+    worker_id: String,
+    worker_future: W,
+    shutdown_heartbeat: H,
+) -> SpawnedWorker
+where
+    W: std::future::Future<Output = Result<(), apalis::prelude::WorkerError>> + Send + 'static,
+    H: std::future::Future<Output = ShutdownHeartbeatError> + Send + 'static,
+{
     SpawnedWorker {
         queue,
-        worker_id: worker_id.clone(),
-        handle: tokio::spawn(async move { worker.run_until(wait_for_shutdown(shutdown)).await }),
+        worker_id,
+        handle: tokio::spawn(async move {
+            tokio::pin!(worker_future);
+            tokio::pin!(shutdown_heartbeat);
+            tokio::select! {
+                biased;
+                result = &mut worker_future => result,
+                error = &mut shutdown_heartbeat => {
+                    Err(apalis::prelude::WorkerError::BackendError(Box::new(error)))
+                }
+            }
+        }),
     }
 }
 

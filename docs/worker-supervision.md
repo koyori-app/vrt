@@ -224,6 +224,17 @@ apalis の停止には停止タイムアウトが無い（`WorkerContext` は「
 - シャットダウン送信後にワーカーが正常終了しても、終了コードが 0 になる
 - 古いハートビートが残った状態で再接続の猶予内なら終了しない（DB 断ではワーカー自体が終了するため実環境ではほぼ作れない状態であり、監視タスク単体のテストとして確認する）
 
+## 停止中のハートビート維持
+
+apalis 1.5 ではハートビートとイベント排出が `Persisted::poll_ready` に統合され、停止要求後の完走待ちの間は `CallAll` が `poll_ready` を呼ばない。
+そのままだと完走に 300 秒以上かかるジョブが孤児回収され、別の runner に取り直される。
+
+- 各ワーカーは `liveness::ShutdownGateBackend` で包み、停止要求を受けた瞬間に新しい `poll_next` を止め、進行中の `poll_ready` がコミットして `apalis.workers` の行ロックを解放するのを待ってから（上限は `heartbeat_interval` を 50ms〜15 秒に丸めた時間）`CallAll` を停止させる。
+- 引き継いだ `liveness::maintain_shutdown_heartbeat` が `heartbeat_interval` ごとに `apalis.workers.last_seen` を更新する。ワーカーの `JoinHandle` と同じタスクで駆動するので、正常終了・異常終了・`abort` のどれでも即座に止まる。
+- 更新は `UPDATE` のみで新しい行は作らない。最初の更新は `heartbeat_interval` 待ってから行うため、アイドル停止では DB を触らない。
+- DB の一時エラーは警告を出して次の間隔で再試行する。成功しない状態が `orphaned_duration - 2 * heartbeat_interval`（既定 240 秒）を超えたら、孤児回収の 300 秒より前にワーカーを打ち切る。
+- 通常運転中は VRT 側から `last_seen` を一切更新しない。apalis 本体がスタックしたときは `watch_heartbeats` が従来どおり stale を検知する。
+
 ## 切り替えの順序
 
 API 側でワーカーを止める設定と、新しいワーカーサービスの追加は、同時に反映する必要がある。

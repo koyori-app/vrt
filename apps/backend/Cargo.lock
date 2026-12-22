@@ -722,6 +722,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "apalis",
+ "async-trait",
  "axum",
  "axum_session",
  "axum_session_redispool",
@@ -2658,6 +2659,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "apalis",
+ "apalis-core",
  "apalis-postgres",
  "bytes",
  "chrono",

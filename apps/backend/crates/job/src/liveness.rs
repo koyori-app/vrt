@@ -9,10 +9,15 @@
 //! ワーカー ID は起動のたびに新しくなるので、キュー名で引くと過去のプロセスが
 //! 残した行が必ずヒットし、起動直後から常に「古い」と判定されてしまう。
 
+use std::fmt;
+use std::future::Future;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use apalis_core::backend::{Backend, BackendConfig, WireFormatBackend};
+use apalis_core::worker::context::WorkerContext;
 use apalis_postgres::PgPool;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 /// ハートビートが途切れたと見なすまでの既定時間。
 ///
@@ -237,6 +242,324 @@ pub async fn watch_heartbeats(
     }
 }
 
+/// 停止中のハートビート維持の設定。
+#[derive(Clone, Debug)]
+pub struct ShutdownHeartbeatConfig {
+    pub queue: String,
+    pub worker_id: String,
+    pub heartbeat_interval: Duration,
+    pub orphaned_duration: Duration,
+}
+
+impl ShutdownHeartbeatConfig {
+    pub fn from_apalis_config(
+        worker_id: impl Into<String>,
+        config: &apalis_postgres::Config,
+    ) -> Self {
+        Self {
+            queue: config.queue.to_string(),
+            worker_id: worker_id.into(),
+            heartbeat_interval: config.heartbeat_interval,
+            orphaned_duration: config.orphaned_duration(),
+        }
+    }
+}
+
+/// 停止中のハートビートが孤児回収の猶予を越え続けたため、ワーカーを打ち切る。
+#[derive(Debug, Clone)]
+pub struct ShutdownHeartbeatError {
+    pub queue: String,
+    pub worker_id: String,
+    pub consecutive_failures: u32,
+    pub elapsed: Duration,
+    pub last_error: Option<String>,
+}
+
+impl fmt::Display for ShutdownHeartbeatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "shutdown heartbeat for {} ({}) failed {} times over {}s; aborting worker before orphan recovery",
+            self.queue,
+            self.worker_id,
+            self.consecutive_failures,
+            self.elapsed.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for ShutdownHeartbeatError {}
+
+fn is_shutdown(shutdown: &watch::Receiver<bool>) -> bool {
+    *shutdown.borrow() || shutdown.has_changed().is_err()
+}
+
+/// apalis 1.5 の `CallAll` は停止中 `poll_ready` を呼ばないため、進行中の
+/// `poll_ready` が終わってから VRT 側の停止中ハートビートへ引き継ぐためのラッパー。
+pub struct ShutdownGateBackend<B> {
+    inner: B,
+    shutdown: watch::Receiver<bool>,
+    ready_idle: watch::Sender<bool>,
+}
+
+impl<B: Backend> Backend for ShutdownGateBackend<B> {
+    type Task = B::Task;
+    type Error = B::Error;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut Context<'_>,
+        worker: &WorkerContext,
+    ) -> Poll<Result<(), Self::Error>> {
+        let result = self.inner.poll_ready(cx, worker);
+        let idle = !result.is_pending();
+        self.ready_idle.send_if_modified(|current| {
+            if *current != idle {
+                *current = idle;
+                true
+            } else {
+                false
+            }
+        });
+        result
+    }
+
+    fn poll_next(
+        &mut self,
+        cx: &mut Context<'_>,
+        worker: &WorkerContext,
+    ) -> Poll<Option<Result<Self::Task, Self::Error>>> {
+        if is_shutdown(&self.shutdown) {
+            return Poll::Pending;
+        }
+        self.inner.poll_next(cx, worker)
+    }
+
+    fn poll_close(
+        &mut self,
+        cx: &mut Context<'_>,
+        worker: &WorkerContext,
+    ) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_close(cx, worker)
+    }
+}
+
+impl<B: BackendConfig> BackendConfig for ShutdownGateBackend<B> {
+    type Args = B::Args;
+    type Id = B::Id;
+    type Kind = B::Kind;
+    type Config = B::Config;
+    type Layer = B::Layer;
+
+    fn config(&self) -> &Self::Config {
+        self.inner.config()
+    }
+
+    fn middleware(&mut self, worker: &mut WorkerContext) -> Self::Layer {
+        self.inner.middleware(worker)
+    }
+}
+
+impl<B: WireFormatBackend> WireFormatBackend for ShutdownGateBackend<B> {
+    type Codec = B::Codec;
+    type Compact = B::Compact;
+
+    fn codec(&self) -> &Self::Codec {
+        self.inner.codec()
+    }
+}
+
+/// バックエンドを停止ゲートで包み、停止シグナルと停止中ハートビートの Future を返す。
+pub fn wrap_with_shutdown_heartbeat<B>(
+    backend: B,
+    pool: PgPool,
+    config: ShutdownHeartbeatConfig,
+    shutdown: watch::Receiver<bool>,
+) -> (
+    ShutdownGateBackend<B>,
+    impl Future<Output = Result<(), std::io::Error>> + Send + 'static,
+    impl Future<Output = ShutdownHeartbeatError> + Send + 'static,
+) {
+    let (ready_idle_tx, ready_idle_rx) = watch::channel(true);
+    let (quiesced_tx, quiesced_rx) = oneshot::channel::<Instant>();
+    let gate = ShutdownGateBackend {
+        inner: backend,
+        shutdown: shutdown.clone(),
+        ready_idle: ready_idle_tx,
+    };
+    let shutdown_signal =
+        wait_for_quiesced_shutdown(shutdown, ready_idle_rx, quiesced_tx, config.clone());
+    let heartbeat = maintain_shutdown_heartbeat(pool, config, quiesced_rx);
+    (gate, shutdown_signal, heartbeat)
+}
+
+async fn wait_for_quiesced_shutdown(
+    mut shutdown: watch::Receiver<bool>,
+    mut ready_idle: watch::Receiver<bool>,
+    quiesced_tx: oneshot::Sender<Instant>,
+    config: ShutdownHeartbeatConfig,
+) -> Result<(), std::io::Error> {
+    while !is_shutdown(&shutdown) {
+        if shutdown.changed().await.is_err() {
+            break;
+        }
+    }
+    let shutdown_started = Instant::now();
+    let quiesce_timeout = config
+        .heartbeat_interval
+        .clamp(Duration::from_millis(50), Duration::from_secs(15));
+    if tokio::time::timeout(quiesce_timeout, ready_idle.wait_for(|idle| *idle))
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            queue = %config.queue,
+            worker = %config.worker_id,
+            timeout_ms = quiesce_timeout.as_millis() as u64,
+            "shutdown: poll_ready did not become idle; proceeding"
+        );
+    }
+    let _ = quiesced_tx.send(shutdown_started);
+    Ok(())
+}
+
+async fn maintain_shutdown_heartbeat(
+    pool: PgPool,
+    config: ShutdownHeartbeatConfig,
+    quiesced_rx: oneshot::Receiver<Instant>,
+) -> ShutdownHeartbeatError {
+    let worker_id = config.worker_id.clone();
+    let queue = config.queue.clone();
+    maintain_shutdown_heartbeat_after_quiesce(config, quiesced_rx, move || {
+        let pool = pool.clone();
+        let worker_id = worker_id.clone();
+        let queue = queue.clone();
+        async move { touch_worker_heartbeat(&pool, &worker_id, &queue).await }
+    })
+    .await
+}
+
+async fn maintain_shutdown_heartbeat_after_quiesce<F, Fut>(
+    config: ShutdownHeartbeatConfig,
+    quiesced_rx: oneshot::Receiver<Instant>,
+    touch: F,
+) -> ShutdownHeartbeatError
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<u64, sqlx::Error>>,
+{
+    let Ok(last_ok) = quiesced_rx.await else {
+        std::future::pending::<()>().await;
+        unreachable!()
+    };
+    maintain_shutdown_heartbeat_loop(&config, last_ok, touch).await
+}
+
+async fn touch_worker_heartbeat(
+    pool: &PgPool,
+    worker_id: &str,
+    queue: &str,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE apalis.workers SET last_seen = NOW() WHERE id = $1 AND worker_type = $2",
+    )
+    .bind(worker_id)
+    .bind(queue)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+async fn maintain_shutdown_heartbeat_loop<F, Fut>(
+    config: &ShutdownHeartbeatConfig,
+    mut last_ok: Instant,
+    mut touch: F,
+) -> ShutdownHeartbeatError
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<u64, sqlx::Error>>,
+{
+    let tick = config.heartbeat_interval.max(Duration::from_millis(10));
+    let hard_budget = config.orphaned_duration.saturating_sub(tick);
+    let lease_budget = config
+        .orphaned_duration
+        .saturating_sub(tick.saturating_mul(2));
+    let mut consecutive_failures = 0u32;
+
+    loop {
+        tokio::time::sleep(tick).await;
+        let query_timeout = if consecutive_failures == 0 {
+            tick
+        } else {
+            tick.min(
+                hard_budget
+                    .saturating_sub(last_ok.elapsed())
+                    .max(Duration::from_millis(1)),
+            )
+        };
+        let failed = match tokio::time::timeout(query_timeout, touch()).await {
+            Ok(Ok(rows)) if rows > 0 => {
+                last_ok = Instant::now();
+                consecutive_failures = 0;
+                None
+            }
+            Ok(Ok(_)) => {
+                tracing::debug!(
+                    queue = %config.queue,
+                    worker = %config.worker_id,
+                    "shutdown heartbeat: worker row not found"
+                );
+                None
+            }
+            Ok(Err(err)) => {
+                consecutive_failures = consecutive_failures.saturating_add(1);
+                let message = err.to_string();
+                tracing::warn!(
+                    queue = %config.queue,
+                    worker = %config.worker_id,
+                    consecutive_failures,
+                    elapsed_secs = last_ok.elapsed().as_secs(),
+                    %err,
+                    "shutdown heartbeat failed"
+                );
+                Some(message)
+            }
+            Err(_) => {
+                consecutive_failures = consecutive_failures.saturating_add(1);
+                let message = format!("timed out after {}ms", query_timeout.as_millis());
+                tracing::warn!(
+                    queue = %config.queue,
+                    worker = %config.worker_id,
+                    consecutive_failures,
+                    elapsed_secs = last_ok.elapsed().as_secs(),
+                    timeout_ms = query_timeout.as_millis() as u64,
+                    "shutdown heartbeat failed"
+                );
+                Some(message)
+            }
+        };
+        if let Some(message) = failed
+            && last_ok.elapsed() >= lease_budget
+        {
+            let elapsed = last_ok.elapsed();
+            tracing::error!(
+                queue = %config.queue,
+                worker = %config.worker_id,
+                consecutive_failures,
+                elapsed_secs = elapsed.as_secs(),
+                "shutdown heartbeat lease expired; aborting worker"
+            );
+            return ShutdownHeartbeatError {
+                queue: config.queue.clone(),
+                worker_id: config.worker_id.clone(),
+                consecutive_failures,
+                elapsed,
+                last_error: Some(message),
+            };
+        }
+    }
+}
+
 /// キューの異常の種類（`/v1/health/queues` の `alerts`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -441,6 +764,10 @@ pub async fn queue_health_with_config(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::task::Waker;
+
     use super::*;
 
     fn observation<'a>(id: &'a str, age_secs: Option<u64>) -> Observation<'a> {
@@ -617,6 +944,293 @@ mod tests {
         assert_eq!(
             LivenessConfig::try_from_env().unwrap().stale_after,
             DEFAULT_STALE_AFTER
+        );
+    }
+
+    struct MockBackendState {
+        blocked: AtomicBool,
+        waker: Mutex<Option<Waker>>,
+        next_calls: AtomicUsize,
+    }
+
+    struct MockBackend {
+        state: Arc<MockBackendState>,
+    }
+
+    impl MockBackend {
+        fn new(blocked: bool) -> (Self, Arc<MockBackendState>) {
+            let state = Arc::new(MockBackendState {
+                blocked: AtomicBool::new(blocked),
+                waker: Mutex::new(None),
+                next_calls: AtomicUsize::new(0),
+            });
+            (
+                Self {
+                    state: state.clone(),
+                },
+                state,
+            )
+        }
+    }
+
+    impl Backend for MockBackend {
+        type Task = ();
+        type Error = std::io::Error;
+
+        fn poll_ready(
+            &mut self,
+            cx: &mut Context<'_>,
+            _worker: &WorkerContext,
+        ) -> Poll<Result<(), Self::Error>> {
+            if self.state.blocked.load(Ordering::SeqCst) {
+                *self.state.waker.lock().unwrap() = Some(cx.waker().clone());
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        fn poll_next(
+            &mut self,
+            _cx: &mut Context<'_>,
+            _worker: &WorkerContext,
+        ) -> Poll<Option<Result<(), Self::Error>>> {
+            self.state.next_calls.fetch_add(1, Ordering::SeqCst);
+            Poll::Ready(Some(Ok(())))
+        }
+
+        fn poll_close(
+            &mut self,
+            _cx: &mut Context<'_>,
+            _worker: &WorkerContext,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn lazy_pool() -> PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/vrt")
+            .expect("lazy pool")
+    }
+
+    fn shutdown_config(
+        heartbeat_interval: Duration,
+        orphaned_duration: Duration,
+    ) -> ShutdownHeartbeatConfig {
+        ShutdownHeartbeatConfig {
+            queue: "test_queue".into(),
+            worker_id: "test-worker".into(),
+            heartbeat_interval,
+            orphaned_duration,
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_gate_waits_for_in_flight_poll_ready_and_blocks_poll_next() {
+        let (backend, state) = MockBackend::new(true);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let config = shutdown_config(Duration::from_secs(5), Duration::from_secs(50));
+        let (mut gate, shutdown_signal, _heartbeat) =
+            wrap_with_shutdown_heartbeat(backend, lazy_pool(), config, shutdown_rx);
+        tokio::pin!(shutdown_signal);
+        let worker = WorkerContext::new("test-worker");
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        assert!(gate.poll_ready(&mut cx, &worker).is_pending());
+        shutdown_tx.send(true).expect("send shutdown");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut shutdown_signal)
+                .await
+                .is_err(),
+            "shutdown must wait for the in-flight poll_ready"
+        );
+        assert!(gate.poll_next(&mut cx, &worker).is_pending());
+        assert_eq!(
+            state.next_calls.load(Ordering::SeqCst),
+            0,
+            "poll_next must not start a fetch after shutdown"
+        );
+
+        state.blocked.store(false, Ordering::SeqCst);
+        assert!(matches!(
+            gate.poll_ready(&mut cx, &worker),
+            Poll::Ready(Ok(()))
+        ));
+        let result = tokio::time::timeout(Duration::from_secs(1), &mut shutdown_signal)
+            .await
+            .expect("shutdown resolves once poll_ready is idle");
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn shutdown_gate_proceeds_when_poll_ready_stays_wedged() {
+        let (backend, _state) = MockBackend::new(true);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let config = shutdown_config(Duration::from_millis(50), Duration::from_millis(500));
+        let (mut gate, shutdown_signal, _heartbeat) =
+            wrap_with_shutdown_heartbeat(backend, lazy_pool(), config, shutdown_rx);
+        tokio::pin!(shutdown_signal);
+        let worker = WorkerContext::new("test-worker");
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        assert!(gate.poll_ready(&mut cx, &worker).is_pending());
+        shutdown_tx.send(true).expect("send shutdown");
+        let result = tokio::time::timeout(Duration::from_secs(1), &mut shutdown_signal)
+            .await
+            .expect("shutdown must not deadlock on a wedged poll_ready");
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn shutdown_heartbeat_does_nothing_before_shutdown_and_after_drop() {
+        let config = shutdown_config(Duration::from_millis(20), Duration::from_millis(400));
+
+        let (backend, _state) = MockBackend::new(false);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (_gate, shutdown_signal, _heartbeat) =
+            wrap_with_shutdown_heartbeat(backend, lazy_pool(), config.clone(), shutdown_rx);
+        tokio::pin!(shutdown_signal);
+        assert!(
+            tokio::time::timeout(config.heartbeat_interval * 3, &mut shutdown_signal)
+                .await
+                .is_err(),
+            "shutdown signal must stay pending before shutdown"
+        );
+        drop(shutdown_tx);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let touch = |calls: Arc<AtomicUsize>| {
+            move || {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(1u64)
+                }
+            }
+        };
+        let (_quiesced_tx, quiesced_rx) = oneshot::channel::<Instant>();
+        let heartbeat = maintain_shutdown_heartbeat_after_quiesce(
+            config.clone(),
+            quiesced_rx,
+            touch(calls.clone()),
+        );
+        tokio::pin!(heartbeat);
+        assert!(
+            tokio::time::timeout(config.heartbeat_interval * 3, &mut heartbeat)
+                .await
+                .is_err()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let (quiesced_tx, quiesced_rx) = oneshot::channel::<Instant>();
+        drop(quiesced_tx);
+        let heartbeat = maintain_shutdown_heartbeat_after_quiesce(
+            config.clone(),
+            quiesced_rx,
+            touch(calls.clone()),
+        );
+        tokio::pin!(heartbeat);
+        assert!(
+            tokio::time::timeout(config.heartbeat_interval * 3, &mut heartbeat)
+                .await
+                .is_err(),
+            "a dropped quiesced sender must not resolve the heartbeat future"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn shutdown_heartbeat_tolerates_transient_errors_and_aborts_before_orphan_timeout() {
+        let config = shutdown_config(Duration::from_millis(20), Duration::from_millis(200));
+
+        // 一時エラー 2 回のあと成功すれば last_ok がリセットされ、打ち切らない。
+        let (tx, rx) = oneshot::channel::<Instant>();
+        tx.send(Instant::now()).expect("send quiesced");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_touch = calls.clone();
+        let touch = move || {
+            let call = calls_for_touch.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if call < 2 {
+                    Err(sqlx::Error::RowNotFound)
+                } else {
+                    Ok(1u64)
+                }
+            }
+        };
+        let heartbeat = maintain_shutdown_heartbeat_after_quiesce(config.clone(), rx, touch);
+        tokio::pin!(heartbeat);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), &mut heartbeat)
+                .await
+                .is_err(),
+            "transient errors must not abort the worker"
+        );
+        assert!(calls.load(Ordering::SeqCst) >= 5);
+
+        // 未登録行（rows == 0）でも打ち切らない。
+        let (tx, rx) = oneshot::channel::<Instant>();
+        tx.send(Instant::now()).expect("send quiesced");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_touch = calls.clone();
+        let touch = move || {
+            let calls = calls_for_touch.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(0u64)
+            }
+        };
+        let heartbeat = maintain_shutdown_heartbeat_after_quiesce(config.clone(), rx, touch);
+        tokio::pin!(heartbeat);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), &mut heartbeat)
+                .await
+                .is_err(),
+            "Ok(0) must not abort the worker"
+        );
+        assert!(calls.load(Ordering::SeqCst) >= 5);
+
+        let abort_config = shutdown_config(Duration::from_millis(50), Duration::from_millis(400));
+
+        // 連続エラーは孤児回収より前に打ち切る。
+        let (tx, rx) = oneshot::channel::<Instant>();
+        tx.send(Instant::now()).expect("send quiesced");
+        let touch = || async { Err(sqlx::Error::RowNotFound) };
+        let heartbeat = maintain_shutdown_heartbeat_after_quiesce(abort_config.clone(), rx, touch);
+        let error = tokio::time::timeout(Duration::from_secs(2), heartbeat)
+            .await
+            .expect("consecutive errors must abort");
+        assert!(error.elapsed >= Duration::from_millis(300));
+        assert!(
+            error.elapsed < abort_config.orphaned_duration,
+            "abort must happen before orphan timeout: {:?}",
+            error.elapsed
+        );
+        assert!(error.consecutive_failures >= 2);
+
+        // ハングもタイムアウトして打ち切る。
+        let (tx, rx) = oneshot::channel::<Instant>();
+        tx.send(Instant::now()).expect("send quiesced");
+        let touch = || std::future::pending::<Result<u64, sqlx::Error>>();
+        let heartbeat = maintain_shutdown_heartbeat_after_quiesce(abort_config.clone(), rx, touch);
+        let error = tokio::time::timeout(Duration::from_secs(2), heartbeat)
+            .await
+            .expect("a hanging heartbeat must abort");
+        assert!(
+            error.elapsed < abort_config.orphaned_duration,
+            "abort must happen before orphan timeout: {:?}",
+            error.elapsed
+        );
+        assert!(
+            error
+                .last_error
+                .as_deref()
+                .is_some_and(|message| message.contains("timed out")),
+            "last_error must explain the timeout: {:?}",
+            error.last_error
         );
     }
 }

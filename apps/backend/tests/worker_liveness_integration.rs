@@ -626,3 +626,276 @@ async fn apalis_schema_setup_leaves_unrelated_public_sqlx_migrations_alone() {
 
     db.cleanup().await;
 }
+
+/// 最初の `get_stream` で止まるテスト用ストレージ。
+struct GatedStorage {
+    inner: std::sync::Arc<dyn service::storage::StorageBackend>,
+    started: std::sync::Arc<tokio::sync::Notify>,
+    release: std::sync::Arc<tokio::sync::Notify>,
+    released: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl service::storage::StorageBackend for GatedStorage {
+    async fn upload(
+        &self,
+        key: &str,
+        stream: service::storage::ByteStream,
+        content_length: u64,
+        mime: &str,
+    ) -> Result<(), service::storage::StorageError> {
+        self.inner.upload(key, stream, content_length, mime).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), service::storage::StorageError> {
+        self.inner.delete(key).await
+    }
+
+    async fn object_size(&self, key: &str) -> Result<Option<u64>, service::storage::StorageError> {
+        self.inner.object_size(key).await
+    }
+
+    async fn get_stream(
+        &self,
+        key: &str,
+    ) -> Result<service::storage::ByteStream, service::storage::StorageError> {
+        if !self
+            .released
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.started.notify_one();
+            self.release.notified().await;
+        }
+        self.inner.get_stream(key).await
+    }
+}
+
+async fn scalar<T: sea_orm::TryGetable>(
+    app: &TestApp,
+    sql: &str,
+    values: Vec<sea_orm::Value>,
+) -> T {
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    let row = app
+        .state
+        .db
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            sql,
+            values,
+        ))
+        .await
+        .expect("query scalar")
+        .expect("scalar row");
+    row.try_get("", "value").expect("scalar value")
+}
+
+/// 停止要求後、実行中ジョブの完走を待つ間もハートビートを維持し、
+/// 孤児回収で別ワーカーに取り直されないこと。
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_keeps_heartbeat_fresh_and_prevents_orphan_recovery_while_draining() {
+    use sea_orm::ConnectionTrait;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use tokio::sync::{Notify, watch};
+
+    let app = TestApp::new().await;
+    let db = &app.state.db;
+
+    app.login_as_new_user().await;
+    let tenant_slug = format!("hb-{}", uuid::Uuid::new_v4().simple());
+    let response = app
+        .post_json(
+            "/v1/tenants",
+            serde_json::json!({ "name": "HB", "slug": tenant_slug }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED, "create tenant");
+    let tenant: serde_json::Value = response.json().await.expect("tenant json");
+    let tenant_id: uuid::Uuid = tenant["id"].as_str().expect("tenant id").parse().unwrap();
+
+    let project_slug = format!("hb-{}", uuid::Uuid::new_v4().simple());
+    let response = app
+        .post_json(
+            &format!("/v1/tenants/{tenant_id}/projects"),
+            serde_json::json!({ "name": "HB", "slug": project_slug }),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED, "create project");
+    let project_json: serde_json::Value = response.json().await.expect("project json");
+    let project_id: uuid::Uuid = project_json["id"]
+        .as_str()
+        .expect("project id")
+        .parse()
+        .unwrap();
+
+    let project = service::projects::get_project(db, project_id)
+        .await
+        .expect("load project");
+    let build = service::builds::create_build(
+        db,
+        &project,
+        "main".to_string(),
+        "sha".to_string(),
+        None,
+        None,
+        entity::builds::BuildMode::Screenshots,
+    )
+    .await
+    .expect("create build");
+    let build_id = build.id;
+    service::builds::transition(db, build, entity::builds::BuildStatus::Queued)
+        .await
+        .expect("queue build");
+    let baseline_id = uuid::Uuid::new_v4();
+    db.execute_unprepared(&format!(
+        "INSERT INTO baselines (id, project_id, branch, created_at) \
+         VALUES ('{baseline_id}', '{project_id}', 'main', NOW())"
+    ))
+    .await
+    .expect("insert baseline");
+
+    let png = service::screenshots::encode_png(&image::RgbaImage::from_pixel(
+        2,
+        2,
+        image::Rgba([10, 20, 30, 255]),
+    ))
+    .expect("encode png");
+    service::screenshots::store_screenshot(
+        db,
+        &app.state.storage,
+        tenant_id,
+        project_id,
+        build_id,
+        ::common::validation::ScreenshotName::parse("home").expect("screenshot name"),
+        png.clone(),
+    )
+    .await
+    .expect("store screenshot");
+    let baseline_key = format!("baseline/{baseline_id}/home.png");
+    service::screenshots::upload_png(&app.state.storage, &baseline_key, png)
+        .await
+        .expect("upload baseline png");
+    db.execute_unprepared(&format!(
+        "INSERT INTO baseline_entries (id, baseline_id, name, storage_key, width, height) \
+         VALUES ('{}', '{baseline_id}', 'home', '{baseline_key}', 2, 2)",
+        uuid::Uuid::new_v4()
+    ))
+    .await
+    .expect("insert baseline entry");
+
+    let queue = format!("compare_shutdown_hb_{}", uuid::Uuid::new_v4().simple());
+    let storage = job::compare_build::build_storage_for_queue(&app.state.pg_pool, &queue);
+    let mut config = storage.config().clone();
+    config.heartbeat_interval = Duration::from_millis(150);
+    config.missed_heartbeats = 3;
+    let storage = Arc::new(storage.with_config(config));
+    job::compare_build::enqueue(&storage, job::CompareBuildJob::new(build_id))
+        .await
+        .expect("enqueue compare job");
+
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let mut job_state = backend::server::job_state_from(&app.state);
+    job_state.storage = Arc::new(GatedStorage {
+        inner: app.state.storage.clone(),
+        started: started.clone(),
+        release: release.clone(),
+        released: AtomicBool::new(false),
+    });
+    job_state.compare_build_storage = storage.clone();
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker = backend::server::spawn_compare_build_worker_with_state(
+        storage.clone(),
+        job_state,
+        shutdown_rx,
+    );
+    let worker_id = worker.worker_id.clone();
+
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .expect("compare job reached the storage gate");
+    let status: String = scalar(
+        &app,
+        "SELECT status AS value FROM apalis.jobs WHERE job_type = $1",
+        vec![queue.clone().into()],
+    )
+    .await;
+    assert_eq!(status, "Running");
+
+    let last_seen_at_shutdown: f64 = scalar(
+        &app,
+        "SELECT EXTRACT(EPOCH FROM last_seen)::float8 AS value FROM apalis.workers WHERE id = $1",
+        vec![worker_id.clone().into()],
+    )
+    .await;
+    shutdown_tx.send(true).expect("send shutdown");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let last_seen_after: f64 = scalar(
+        &app,
+        "SELECT EXTRACT(EPOCH FROM last_seen)::float8 AS value FROM apalis.workers WHERE id = $1",
+        vec![worker_id.clone().into()],
+    )
+    .await;
+    assert!(
+        last_seen_after > last_seen_at_shutdown,
+        "shutdown heartbeat must advance last_seen: {last_seen_at_shutdown} -> {last_seen_after}"
+    );
+    let requeued =
+        job::runner_protocol::reenqueue_orphaned(&app.state.db, &queue, Duration::from_millis(450))
+            .await
+            .expect("reenqueue orphaned");
+    assert_eq!(
+        requeued, 0,
+        "the in-flight job must not be re-enqueued while draining"
+    );
+    let status: String = scalar(
+        &app,
+        "SELECT status AS value FROM apalis.jobs WHERE job_type = $1",
+        vec![queue.clone().into()],
+    )
+    .await;
+    assert_eq!(status, "Running");
+
+    release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(10), worker.handle)
+        .await
+        .expect("worker exits after draining")
+        .expect("join worker");
+    assert!(result.is_ok(), "worker must exit cleanly: {result:?}");
+
+    let status: String = scalar(
+        &app,
+        "SELECT status AS value FROM apalis.jobs WHERE job_type = $1",
+        vec![queue.clone().into()],
+    )
+    .await;
+    assert_eq!(status, "Done");
+    let build_status: String = scalar(
+        &app,
+        "SELECT status AS value FROM builds WHERE id = $1",
+        vec![build_id.into()],
+    )
+    .await;
+    assert_eq!(build_status, "passed");
+
+    let last_seen_after_exit: f64 = scalar(
+        &app,
+        "SELECT EXTRACT(EPOCH FROM last_seen)::float8 AS value FROM apalis.workers WHERE id = $1",
+        vec![worker_id.clone().into()],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let last_seen_later: f64 = scalar(
+        &app,
+        "SELECT EXTRACT(EPOCH FROM last_seen)::float8 AS value FROM apalis.workers WHERE id = $1",
+        vec![worker_id.into()],
+    )
+    .await;
+    assert_eq!(
+        last_seen_later, last_seen_after_exit,
+        "shutdown heartbeat must stop with the worker"
+    );
+}
