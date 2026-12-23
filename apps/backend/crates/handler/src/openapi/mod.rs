@@ -137,8 +137,8 @@ fn register_tags(openapi: &mut OpenApi) {
 
 /// PAT 等で利用する Bearer 認証スキーム（`Authorization: Bearer <token>`）。
 fn register_security_schemes(components: &mut utoipa::openapi::Components) {
-    components.security_schemes.insert(
-        "bearerAuth".to_string(),
+    components.add_security_scheme(
+        "bearerAuth",
         SecurityScheme::Http(
             HttpBuilder::new()
                 .scheme(HttpAuthScheme::Bearer)
@@ -154,4 +154,50 @@ where
 {
     let name = T::name().into_owned();
     components.schemas.entry(name).or_insert_with(T::schema);
+}
+
+#[cfg(test)]
+mod tests {
+    use utoipa::openapi::RefOr;
+    use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
+
+    use super::*;
+
+    #[test]
+    fn register_schemas_populates_bearer_auth_schemas_and_tags() {
+        let (_, mut openapi) = utoipa_axum::router::OpenApiRouter::<crate::AppState>::new()
+            .merge(crate::routes::create_routes())
+            .split_for_parts();
+
+        register_schemas(&mut openapi);
+
+        let components = openapi.components.as_ref().expect("components");
+        assert!(matches!(
+            components.security_schemes.get("bearerAuth"),
+            Some(RefOr::T(SecurityScheme::Http(Http {
+                scheme: HttpAuthScheme::Bearer,
+                bearer_format: Some(format),
+                ..
+            }))) if format == "PAT"
+        ));
+
+        assert!(components.schemas.contains_key("ServerError"));
+        assert!(components.schemas.contains_key("BuildResponse"));
+        let tags: Vec<_> = openapi
+            .tags
+            .as_ref()
+            .expect("tags")
+            .iter()
+            .map(|tag| tag.name.as_str())
+            .collect();
+        assert!(tags.contains(&"Health"));
+        assert!(tags.contains(&"Auth"));
+
+        let value = serde_json::to_value(&openapi).expect("serialize openapi");
+        assert_eq!(value["openapi"], "3.1.0");
+        assert_eq!(
+            value["components"]["securitySchemes"]["bearerAuth"],
+            serde_json::json!({"type": "http", "scheme": "bearer", "bearerFormat": "PAT"})
+        );
+    }
 }

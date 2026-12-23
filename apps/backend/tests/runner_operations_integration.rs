@@ -267,7 +267,7 @@ impl Fixture {
             .state
             .render_build_storage
             .config()
-            .queue()
+            .queue
             .to_string()
     }
 
@@ -549,7 +549,7 @@ async fn compare_jobs_for(fx: &Fixture, build_id: Uuid) -> i64 {
                 .state
                 .compare_build_storage
                 .config()
-                .queue()
+                .queue
                 .to_string()
                 .into(),
             build_id.to_string().into(),

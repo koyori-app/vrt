@@ -10,7 +10,6 @@ job = { path = "../job" }
 payload = { path = "../payload" }
 service = { path = "../service" }
 anyhow = { workspace = true }
-apalis-postgres = { version = "1.0.0-rc.8", default-features = false, features = ["migrate", "tokio-comp", "time"] }
 auth-core = { workspace = true }
 axum = { workspace = true, features = ["multipart"] }
 bytes = "1"
@@ -29,6 +28,6 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 utoipa = { workspace = true }
 tower-http = { version = "0.7", features = ["limit"] }
-utoipa-axum = "0.2.0"
+utoipa-axum = "0.3.0"
 uuid = { version = "1", features = ["serde"] }
 validator = { workspace = true }

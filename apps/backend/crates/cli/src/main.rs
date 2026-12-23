@@ -1566,13 +1566,14 @@ mod tests {
              printf '{{\"v\":5,\"entries\":{{}}}}' > '{dir}/index.json'",
             dir = artifact.path().display()
         );
-        run_stamp(StampArgs {
+        let code = run_stamp(StampArgs {
             dir: artifact.path().to_path_buf(),
             stats_json: None,
             index_json: None,
             build_command: vec!["sh".to_string(), "-c".to_string(), script],
         })
         .expect("a build that regenerates the artifacts must stamp");
+        assert_eq!(code, ExitCode::SUCCESS);
 
         // 新しい provenance は HEAD(c3) と再生成された内容に一致する。
         let verification = vrt_cli::provenance::verify(
