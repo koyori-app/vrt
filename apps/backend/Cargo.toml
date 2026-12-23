@@ -2,14 +2,13 @@
 members = ["crates/entity", "crates/common", "crates/payload", "crates/service", "crates/job", "crates/handler", "crates/cli"]
 exclude = ["migration", "vendor/axum_session"]
 
-# axum_session 0.20.1 のセッション掃除タスクは、DashMap のシャード読み取りロックを
-# 握ったまま 1 件ずつ DB 保存を await する（`inner.iter()` を跨ぐ store_session）。
-# 同じシャードへ書き込むリクエストは parking_lot で OS スレッドごとブロックされるため、
-# 掃除対象が多いと Tokio のワーカーが全部詰まり、プロセスが無言で固まる。
-# 公開 API は変えず、await の前に対象を collect してロックを解放する。
-# あわせて、セッション ID ごとの tokio Mutex で DB への保存と削除を直列化している。
-# ガードを手放すと掃除の保存が logout の削除を追い越せるようになり、消したはずの
-# セッションを書き戻してしまうため（回帰テストは vendor 側の cargo test --lib）。
+# axum_session 0.23.1 のセッション掃除タスクは、上流 0.22.1 で DashMap のシャード
+# 読み取りロックを await 越しに握るハングは直ったが、`save_due_sessions` が対象を
+# 事前に clone したままロック無しで保存するため、掃除の保存が logout の削除を追い越して
+# 消したはずのセッションを書き戻し、別リクエストの更新を古い値で巻き戻せる。
+# 公開 API は変えず、掃除は ID だけを collect して、セッション ID ごとの
+# tokio Mutex（64 シャード）の下でメモリ上の最新値を読み直してから DB へ保存し、
+# 削除も同じロックで直列化している（回帰テストは vendor 側の cargo test --lib）。
 [patch.crates-io]
 axum_session = { path = "vendor/axum_session" }
 
@@ -76,8 +75,8 @@ handler = { path = "crates/handler" }
 apalis = { version = "1.5.0", features = ["limit", "retry", "tracing"] }
 apalis-core = { version = "1.5.0", default-features = false }
 axum = { workspace = true, features = ["multipart"] }
-axum_session = { version = "0.20.0" }
-axum_session_redispool = { version = "0.11.0" }
+axum_session = { version = "0.23.0" }
+axum_session_redispool = { version = "0.14.0" }
 dotenvy = { workspace = true }
 sea-orm = { workspace = true, features = [
     "entity-registry",

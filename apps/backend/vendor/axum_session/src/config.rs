@@ -1,10 +1,10 @@
-use chrono::Duration;
 pub use cookie::{Key, SameSite};
 use std::{
     borrow::Cow,
     fmt::{Debug, Formatter, Result},
     sync::Arc,
 };
+use time::Duration;
 use uuid::Uuid;
 
 /// Mode at which the Session will function As.
@@ -112,6 +112,10 @@ pub struct DatabaseConfig {
     /// since the last database update. This helps reduce database write load
     /// for frequently accessed sessions. Default is 10 seconds.
     pub(crate) db_update_interval: Duration,
+    /// Used to Call the Initiation Phase for a database. For Security Purposes its best to use this to Create it once
+    /// and then Disable. If using SQL once disabled you should also remove the Create Privalage to increase Security.
+    /// This will be Disabled by default.
+    pub(crate) initiate: bool,
 }
 
 impl Debug for DatabaseConfig {
@@ -122,6 +126,7 @@ impl Debug for DatabaseConfig {
             .field("always_save", &self.always_save)
             .field("db_update_interval", &self.db_update_interval)
             .field("database_key", &"key hidden")
+            .field("initiate", &self.initiate)
             .finish()
     }
 }
@@ -834,6 +839,21 @@ impl SessionConfig {
         self.thread_sleep_duration = duration;
         self
     }
+
+    /// Allows the Session to Initiate the Database.
+    ///
+    /// # Examples
+    /// ```rust
+    /// use axum_session::SessionConfig;
+    ///
+    /// let config = SessionConfig::default().with_database_initiation(true);
+    /// ```
+    ///
+    #[must_use]
+    pub fn with_database_initiation(mut self, initiate: bool) -> Self {
+        self.database.initiate = initiate;
+        self
+    }
 }
 
 impl Default for SessionConfig {
@@ -841,16 +861,16 @@ impl Default for SessionConfig {
         Self {
             id_generator: Arc::new(Uuid::default()),
             // Set to a 6 hour default in Database Session stores unloading.
-            lifespan: Duration::try_hours(6).unwrap_or_default(),
+            lifespan: Duration::hours(6),
             cookie_and_header: CookieAndHeaderConfig::default(),
             database: DatabaseConfig::default(),
             memory: MemoryConfig::default(),
             // Unload long term session after 60 days if it has not been accessed.
-            max_lifespan: Duration::try_days(60).unwrap_or_default(),
+            max_lifespan: Duration::days(60),
             session_mode: SessionMode::Persistent,
             clear_check_on_load: true,
             ip_user_agent: IpUserAgentConfig::default(),
-            thread_sleep_duration: Duration::try_minutes(5).unwrap_or_default(),
+            thread_sleep_duration: Duration::minutes(5),
         }
     }
 }
@@ -859,9 +879,9 @@ impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
             // Unload memory after 60 minutes if it has not been accessed.
-            memory_lifespan: Duration::try_minutes(60).unwrap_or_default(),
+            memory_lifespan: Duration::minutes(60),
             // Default to purge old sessions every 1 hours.
-            purge_update: Duration::try_hours(1).unwrap_or_default(),
+            purge_update: Duration::hours(1),
             // Simple is the Default mode for compatibilty with older versions of the crate.
             filter_expected_elements: 100_000,
             // The probability of how many allowable false positives you want to have based on the expected elements.
@@ -879,12 +899,15 @@ impl Default for DatabaseConfig {
             // Set to a 6 hour default in Database Session stores unloading.
             table_name: "sessions".into(),
             // Default to purge old sessions in the database every 5 hours per request.
-            purge_database_update: Duration::try_hours(5).unwrap_or_default(),
+            purge_database_update: Duration::hours(5),
             always_save: false,
             // Database key is set to None it will panic if you attempt to use SecurityMode::PerSession.
             database_key: None,
             // Default to 10 seconds between database updates for the same session.
-            db_update_interval: Duration::try_seconds(10).unwrap_or_default(),
+            db_update_interval: Duration::seconds(10),
+            // Set as false to avoid the need to require Create.
+            // Will cause the app to not work if any required intiation was not done previously.
+            initiate: false,
         }
     }
 }
@@ -894,7 +917,7 @@ impl Default for CookieAndHeaderConfig {
         Self {
             session_name: "session".into(),
             cookie_path: "/".into(),
-            cookie_max_age: Some(Duration::try_days(100).unwrap_or_default()),
+            cookie_max_age: Some(Duration::days(100)),
             cookie_http_only: true,
             cookie_secure: false,
             cookie_domain: None,
