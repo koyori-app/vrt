@@ -7,3 +7,10 @@ allowBuilds:
   esbuild: false
 minimumReleaseAgeExclude:
   - '@koyori-app/ui-react@0.1.0'
+# shortcut: openapi-typescript@7.13.0 uses removed TS JS compiler API (openapi-ts/openapi-typescript#2841); remove once it supports TS 7 or is replaced
+overrides:
+  'openapi-typescript>typescript:peer': '-'
+packageExtensions:
+  openapi-typescript:
+    dependencies:
+      typescript: 5.9.3
