@@ -47,7 +47,7 @@ jobs:
       # 揃えること。action は rust-toolchain.toml を読まないため明示が要る。
       # （明示しないと stable と 1.95.0 の 2 本をダウンロードする）
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # toolchain pin
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.95.0
 
