@@ -230,7 +230,7 @@ pub fn spawn_github_status_worker_with_state(
 ///
 /// Chromium を起動するため 1 ジョブが重い。ジョブの同時実行数は
 /// [`render_build::WORKER_CONCURRENCY`]（= 1）に絞り、ジョブ内の story だけを
-/// [`render_build::STORY_RENDER_CONCURRENCY`]（= 2）で並列化する。
+/// [`render_build::STORY_RENDER_CONCURRENCY`]（= 4）で並列化する。
 pub fn spawn_render_build_worker(
     state: &AppState,
     shutdown: watch::Receiver<bool>,
