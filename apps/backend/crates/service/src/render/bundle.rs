@@ -134,7 +134,10 @@ pub fn extract_zip_with_limits(
             .by_index(i)
             .map_err(|e| BundleError::InvalidZip(e.to_string()))?;
 
-        let raw_name = entry.name().to_string();
+        let raw_name = entry
+            .name()
+            .map_err(|e| BundleError::InvalidZip(e.to_string()))?
+            .into_owned();
 
         // シンボリックリンクは展開先の外を指せるので受け付けない。
         if entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
@@ -541,6 +544,41 @@ mod tests {
             parse_index(r#"{"v":5}"#),
             Err(BundleError::InvalidIndex(_))
         ));
+    }
+
+    #[test]
+    fn extracts_utf8_and_cp437_entry_names() {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buf);
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            writer
+                .start_file("assets/日本語.js", options)
+                .expect("start file");
+            writer.write_all(b"utf8").expect("write");
+            let cp437 = SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .name(b"assets/caf\x82.js");
+            writer
+                .start_file_with_options(cp437)
+                .expect("start cp437 file");
+            writer.write_all(b"cp437").expect("write");
+            writer.finish().expect("finish zip");
+        }
+        let zip = buf.into_inner();
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        extract_zip(&zip, dir.path()).expect("extract");
+
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("assets/日本語.js")).expect("read utf8"),
+            "utf8"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("assets/café.js")).expect("read cp437"),
+            "cp437"
+        );
     }
 
     #[test]
