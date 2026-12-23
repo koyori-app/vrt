@@ -564,7 +564,7 @@ fn chromium_or_skip(test: &str) -> bool {
 
 // ── 本体 ────────────────────────────────────────────────────────────────
 
-/// render worker が同じ Chromium で 2 story を同時に進めること。
+/// render worker が同じ Chromium で複数 story を同時に進めること。
 ///
 /// fixture の各 page は相手の page が起動するまで `storyRendered` を出さないため、
 /// 単に「速かった」ではなく、実際に 2 page が重なったことを一気通貫で証明する。
@@ -573,7 +573,7 @@ async fn stories_are_rendered_two_at_a_time() {
     if !chromium_or_skip("stories_are_rendered_two_at_a_time") {
         return;
     }
-    assert_eq!(job::render_build::STORY_RENDER_CONCURRENCY, 2);
+    assert_eq!(job::render_build::STORY_RENDER_CONCURRENCY, 4);
 
     let fx = setup().await;
     let build = fx.create_storybook_build("parallel0001").await;

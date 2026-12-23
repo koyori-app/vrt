@@ -83,14 +83,14 @@ docker run -d --name vrt-runner --restart unless-stopped --stop-timeout 3600 \
 
 ### 上限の決め方
 
-撮影時間はおおよそ `ceil(story 数 / 2) × 1 story の撮影時間` である（1 ビルド内で 2 story ずつ並列に撮る）。
+撮影時間はおおよそ `ceil(story 数 / 4) × 1 story の撮影時間` である（1 ビルド内で 4 story ずつ並列に撮る）。
 1 story が時間切れ（30 秒）になると、直列のリトライで最大 30 秒が加わる。
 
 | story 数 | 目安の撮影時間（1 story 3 秒） | `RENDER_BUILD_TIMEOUT_SECS` | 停止猶予 |
 |---|---|---|---|
-| 〜300 | 〜8 分 | 1800（既定） | 1h（既定） |
-| 〜1000 | 〜25 分 | 2700 | 1h |
-| 〜2000 | 〜50 分 | 4500 | 1h30m 以上 |
+| 〜300 | 〜4 分 | 1800（既定） | 1h（既定） |
+| 〜1000 | 〜13 分 | 2700 | 1h |
+| 〜2000 | 〜25 分 | 4500 | 1h30m 以上 |
 
 - 実際の撮影時間は、ビルドログの `render started` と `render complete` の時刻差で測る。直近の最大値の 1.5 倍を目安に上限を決める。
 - 上限を上げたら、runner の停止猶予（Compose の `stop_grace_period`、Dokploy の stop grace period、外部 runner の `--stop-timeout`）を「上限 + 10 分」以上にする。

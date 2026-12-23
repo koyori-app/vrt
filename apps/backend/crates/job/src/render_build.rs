@@ -11,7 +11,7 @@
 //! 2. `builds.storybook_key` の zip をストレージから読み、一時ディレクトリへ安全に展開
 //!    （[`service::render::bundle`] が zip-slip / zip bomb / symlink を弾く）
 //! 3. `index.json` からストーリー一覧を作り、ループバックの静的サーバーを立てる
-//! 4. ストーリーを同じ Chromium 内で**最大 2 件ずつ並列**レンダリングして
+//! 4. ストーリーを同じ Chromium 内で**最大 4 件ずつ並列**レンダリングして
 //!    PNG を `screenshots` に保存
 //!    （name は `{title}/{name}`、metadata に `{story_id, title}`）
 //! 5. `rendering → processing` に遷移し、`CompareBuildJob` を投入して既存の比較経路へ繋ぐ
@@ -43,10 +43,9 @@ pub const MAX_RETRIES: usize = 2;
 pub const WORKER_CONCURRENCY: usize = 1;
 /// 1 ビルド内で同時にレンダリングする story 数。
 ///
-/// Chromium 自体はジョブごとに 1 個のまま、独立した page を 2 枚まで開く。
-/// 本番の 4 CPU 環境で CPU / メモリのスパイクを抑えながら逐次処理を短縮するため、
-/// 固定値 2 とする。
-pub const STORY_RENDER_CONCURRENCY: usize = 2;
+/// Chromium 自体はジョブごとに 1 個のまま、独立した page をこの枚数まで開く。
+/// 本番の 8 CPU 環境で空きコアを使い切りすぎないよう、固定値 4 とする。
+pub const STORY_RENDER_CONCURRENCY: usize = 4;
 
 /// 利用者が直せる入力・Story 側の失敗を `anyhow` の chain 内に保持する印。
 ///
@@ -955,7 +954,7 @@ async fn persist_story_result<S: RenderSink>(
     Ok(())
 }
 
-/// 全ストーリーを最大 2 件ずつ並列レンダリングして保存する。
+/// 全ストーリーを最大 [`STORY_RENDER_CONCURRENCY`] 件ずつ並列レンダリングして保存する。
 ///
 /// `only_story_ids` が `None` のときは全ストーリーを撮影する（従来どおり。
 /// metadata に `reused` は付けない）。`Some` のときは [`decide_story_action`]
@@ -997,7 +996,7 @@ async fn persist_story_result<S: RenderSink>(
 ///
 /// 停止性: story ごとの `story_timeout` は変えず、同時実行数だけを
 /// [`STORY_RENDER_CONCURRENCY`] に制限する。1 story の停止性を維持しながら、
-/// 全体のレンダリング時間を概ね `ceil(stories / 2) × story_timeout` に抑える。
+/// 全体のレンダリング時間を概ね `ceil(stories / STORY_RENDER_CONCURRENCY) × story_timeout` に抑える。
 /// 直列リトライはリトライ対象 1 件につき最大 `story_timeout` を上乗せする
 /// （各 story 高々 1 回で、全滅時も `stories × story_timeout` が上限）。
 async fn render_all<S: RenderSink>(
@@ -1020,37 +1019,31 @@ async fn render_all<S: RenderSink>(
     let mut retry_positions: Vec<usize> = Vec::new();
     let total = bundle.stories.len();
 
-    // 2 story ずつ同じタスク上で poll する。`tokio::spawn` を使わないので参照を
-    // `'static` 化する必要がなく、worker が要求する Send 境界も維持できる。
-    // 描画結果は元の index 順で永続化するため、build log と警告代表も決定的な
-    // まま。保持する PNG は最大 2 story 分に限られる。
+    // 最大 STORY_RENDER_CONCURRENCY story ずつ同じタスク上で poll する。
+    // `tokio::spawn` を使わないので参照を `'static` 化する必要がなく、worker が
+    // 要求する Send 境界も維持できる。描画結果は元の index 順で永続化するため、
+    // build log と警告代表も決定的なまま。保持する PNG は最大
+    // STORY_RENDER_CONCURRENCY story 分に限られる。
     let mut stories = bundle.stories.iter().enumerate();
-    while let Some((idx, story)) = stories.next() {
-        let first = process_story(
-            renderer,
-            base_url,
-            story,
-            idx + 1,
-            only_set.as_ref(),
-            &baseline_names,
-        );
-
-        let batch = if let Some((second_idx, second_story)) = stories.next() {
-            let second = process_story(
-                renderer,
-                base_url,
-                second_story,
-                second_idx + 1,
-                only_set.as_ref(),
-                &baseline_names,
-            );
-            let (first, second) = tokio::try_join!(first, second)?;
-            vec![first, second]
-        } else {
-            vec![first.await?]
-        };
-
-        for result in batch {
+    loop {
+        let batch: Vec<_> = stories
+            .by_ref()
+            .take(STORY_RENDER_CONCURRENCY)
+            .map(|(idx, story)| {
+                process_story(
+                    renderer,
+                    base_url,
+                    story,
+                    idx + 1,
+                    only_set.as_ref(),
+                    &baseline_names,
+                )
+            })
+            .collect();
+        if batch.is_empty() {
+            break;
+        }
+        for result in futures::future::try_join_all(batch).await? {
             persist_story_result(
                 sink,
                 only_set.is_some(),

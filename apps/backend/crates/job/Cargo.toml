@@ -10,6 +10,7 @@ payload = { path = "../payload" }
 anyhow = { workspace = true }
 service = { path = "../service" }
 bytes = "1"
+futures = "0.3"
 tempfile = { workspace = true }
 apalis = { version = "1.5.0", features = ["limit", "retry", "tracing"] }
 apalis-core = { version = "1.5.0", default-features = false }

@@ -297,7 +297,7 @@ marker は昇格時点の健全性しか証明しないため、fast path の直
    `type: "docs"` のエントリは撮らない
 3. 展開先を `127.0.0.1:0`（OS 任せの空きポート）でループバック配信する
 4. `CHROMIUM_PATH` の Chromium を 1 プロセス起動し、独立した page で
-   ストーリーを**最大 2 件ずつ並列**に
+   ストーリーを**最大 4 件ずつ並列**に
    `iframe.html?id=<storyId>&viewMode=story` で開く。`#storybook-root`（6 系は
    `#root`）に中身が入るまでポーリングし、settle 待ち・`document.fonts.ready` の
    条件待ち（到達可能な同一オリジン iframe の中まで再帰する）・静止・
