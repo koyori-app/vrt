@@ -43,13 +43,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # ここで入れるバージョンはリポジトリ直下の rust-toolchain.toml（channel = 1.95.0）と
+      # ここで入れるバージョンはリポジトリ直下の rust-toolchain.toml（channel = 1.100.1）と
       # 揃えること。action は rust-toolchain.toml を読まないため明示が要る。
-      # （明示しないと stable と 1.95.0 の 2 本をダウンロードする）
+      # （明示しないと stable と 1.100.1 の 2 本をダウンロードする）
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.1
 
       # apps/backend/.cargo/config.toml が Linux ターゲットで -fuse-ld=mold を強制する。
       # macOS では設定が効かず不要なので Linux ランナーだけに入れる。

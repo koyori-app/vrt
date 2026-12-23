@@ -185,6 +185,13 @@ WHERE j.job_type = 'render_build'
 - **外部 runner へ寄せる**: 外部 runner を追加して「オンライン」になったことを確かめてから、内部 runner を減らす。
 - **外部 runner をやめる**: 内部 runner（または backend の Render worker）が `live_workers` に数えられてから、外部 runner を失効させる。
 
+### apalis-postgres 1.x への移行時（この版だけ）
+
+新しいプロセスの起動時に `public._sqlx_migrations` を `apalis._sqlx_migrations` へ移し、`apalis.jobs.metadata` を `jsonb` から `hstore` に変える。旧 rc.8 以前のイメージは `jsonb` として投入するため、移行後に旧イメージが残っているとジョブ投入が型エラーになる。
+
+- runner / worker / backend をすべて止め、停止猶予内に処理中のビルドを完走させてから、新しいイメージで起動する。新旧のイメージを混在させない。
+- 移行後に旧イメージへ戻すと起動できない。戻す必要があるなら移行前に DB のバックアップを取るか、履歴テーブルを `public` へ戻し、`metadata` 列の型とチェックサムを手で戻す。
+
 ### 外部 runner から backend 内の Render worker へ戻す
 
 1. backend のイメージに Chromium があることを確かめる（同梱イメージなら `CHROMIUM_PATH=/usr/bin/chromium`）。

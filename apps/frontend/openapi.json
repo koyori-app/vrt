@@ -11,7 +11,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "paths": {
     "/v1/auth/logout": {
@@ -7868,11 +7868,11 @@
           "baseline_source": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/BuildBaselineSourceResponse",
                 "description": "このビルドが比較した baseline の派生元。ビルド一覧でのみ解決する。"
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -7930,11 +7930,11 @@
           "failure_origin": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/BuildFailureOrigin",
                 "description": "Story / テスト側の失敗か、VRT 実行環境側の失敗か。"
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -8236,11 +8236,11 @@
           "mode": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/BuildMode",
                 "description": "入力形式。省略時は `screenshots`（従来どおり CI が PNG をアップロードする）。\n`storybook` を指定すると `POST /v1/ci/builds/{id}/storybook` でバンドルを送る形になる。"
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -8641,11 +8641,11 @@
           "language": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Language",
                 "description": "表示言語。`null` は未設定（クライアント側の判定に任せる）。"
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -9290,11 +9290,11 @@
           "my_role": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/TenantRole",
                 "description": "呼び出し元自身のこのテナントにおけるロール。\n\nメンバーシップを解決したうえで返すエンドポイント（一覧・取得・作成・更新）では\n必ず入る。メンバーシップが分からない文脈でのみ `null`。"
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -9340,11 +9340,11 @@
           "language": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Language",
                 "description": "表示言語。`null` で未設定へ戻す。省略すると据え置き。"
+              },
+              {
+                "type": "null"
               }
             ]
           }

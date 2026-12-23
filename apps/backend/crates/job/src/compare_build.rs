@@ -105,29 +105,21 @@ impl CompareBuildJob {
 
 /// `CompareBuildJob` のストレージ。
 ///
-/// ## なぜ `PostgresStorage::new_with_notify` を使わないのか
+/// ## なぜ `with_pubsub`（通知型）を使わないのか
 ///
-/// apalis-postgres 1.0.0-rc.8 のストレージには 2 系統のフェッチャがある。
-///
-/// - `PgNotify`（`new_with_notify`）: `LISTEN apalis::job::insert` の**通知のみ**で駆動する。
-///   ソースコメントいわく "A fetcher that does nothing, used for notify-based storage"。
-///   定期ポーリングのフォールバックが一切無いため、**ワーカー起動直後に
-///   `LISTEN` が張られるより先に投入されたジョブの通知は永久に失われる**
-///   （テーブルには残るが誰も取りに来ない）。
-/// - `PgFetcher`（既定 / `new_with_config`）: `apalis.get_jobs()` を定期実行する。
-///   テーブルを毎回引き直すので、いつ投入されたジョブでも必ず拾える。
-///
-/// 実際に統合テストで前者を踏んだ（並列実行で負荷が上がると
-/// `PgListener::connect_with` が finalize より遅れ、ビルドが queued のまま停止した）。
-/// 取りこぼしゼロを優先してポーリング型を採用する。
+/// 通知型は `LISTEN apalis::job::insert` の**通知のみ**で駆動し、定期ポーリングの
+/// フォールバックが一切無いため、**ワーカー起動直後に `LISTEN` が張られるより先に
+/// 投入されたジョブの通知は永久に失われる**（テーブルには残るが誰も取りに来ない）。
+/// 実際に統合テストで踏んだ（並列実行で負荷が上がると `PgListener::connect_with` が
+/// finalize より遅れ、ビルドが queued のまま停止した）。
+/// 取りこぼしゼロを優先して、`apalis.get_jobs()` を毎回引き直すポーリング型を採用する。
 ///
 /// ## ポーリング間隔
 ///
-/// upstream の apalis-postgres 1.0.0-rc.8 は `Config::with_poll_interval` を
-/// `PgPollFetcher` から読まず、アイドル時に最大 5 分まで指数バックオフする。
-/// VRT は同じ API / DB スキーマのローカルパッチ（`vendor/apalis-postgres`）で
-/// 1 秒固定にしている。これにより通知型の起動レースを持ち込まず、プロセス起動前に
-/// 投入されたジョブも拾いつつ、アイドル後の取得遅延を 1 秒程度に抑える。
+/// apalis-postgres 1.x の `PostgresStorage` は `fetch_next` が空なら次に取得できる
+/// まで待機する（`Persisted::poll_next`）。待機の上限はワーカーのハートビート間隔
+/// （既定 30 秒）なので、ワーカー側で [`BackendExt::poll_with_interval`] を 1 秒に
+/// 掛けてアイドル後の取得遅延を抑える（`server.rs` の `WORKER_POLL_INTERVAL`）。
 pub type CompareBuildStorage = PostgresStorage<CompareBuildJob>;
 
 /// 指定キュー名でストレージを組み立てる。
@@ -138,7 +130,9 @@ pub type CompareBuildStorage = PostgresStorage<CompareBuildJob>;
 /// 「テスト A のワーカーがテスト B のジョブをロックしたままランタイムごと消える」
 /// という取りこぼしが起き、`reenqueue_orphaned`（既定 30s）まで復旧しない。
 pub fn build_storage_for_queue(pool: &PgPool, queue: &str) -> CompareBuildStorage {
-    PostgresStorage::new_with_config(pool, &Config::new(queue))
+    // 1 件ずつ取得する。複数件をまとめて取ると、同時実行枠が埋まっている間に
+    // バッファに残ったジョブがある間は apalis のハートビートと ack が止まる。
+    PostgresStorage::new(pool).with_config(Config::default().queue(queue).batch_size(1))
 }
 
 pub fn build_storage(pool: &PgPool) -> CompareBuildStorage {
@@ -185,14 +179,15 @@ pub async fn enqueue_idempotent(
 ) -> Result<(), anyhow::Error> {
     let mut storage = storage.clone();
     let task = TaskBuilder::new(job)
-        .with_idempotency_key(idempotency_key)
+        .idempotency_key(idempotency_key)
         .build();
 
     match storage.push_task(task).await {
         Ok(()) => Ok(()),
-        Err(TaskSinkError::PushError(sqlx::Error::Database(error)))
-            if error.code().as_deref() == Some("23505")
-                && error.constraint() == Some("idx_jobs_idempotency_key") =>
+        Err(TaskSinkError::PushError(apalis_postgres::Error::Database(sqlx::Error::Database(
+            error,
+        )))) if error.code().as_deref() == Some("23505")
+            && error.constraint() == Some("idx_jobs_idempotency_key") =>
         {
             tracing::info!(%idempotency_key, "compare build job was already enqueued");
             Ok(())
