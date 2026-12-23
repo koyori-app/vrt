@@ -2017,7 +2017,7 @@ async fn processing_storybook_build_recovers_compare_handoff_idempotently() {
         render_build_timeout: std::time::Duration::from_secs(60),
         runner_name: None,
     };
-    let task_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    let task_id: apalis::prelude::TaskId = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
         .parse()
         .expect("valid apalis task id");
     let job = job::RenderBuildJob {
@@ -2025,9 +2025,13 @@ async fn processing_storybook_build_recovers_compare_handoff_idempotently() {
         only_story_ids: None,
     };
 
-    job::render_build::process(job.clone(), Data::new(render_state.clone()), task_id)
-        .await
-        .expect("first recovery enqueues compare job");
+    job::render_build::process(
+        job.clone(),
+        Data::new(render_state.clone()),
+        task_id.clone(),
+    )
+    .await
+    .expect("first recovery enqueues compare job");
     job::render_build::process(job, Data::new(render_state), task_id)
         .await
         .expect("second recovery is deduplicated");
@@ -2296,7 +2300,7 @@ async fn a_build_over_the_render_timeout_fails_once_without_auto_retry() {
                         .state
                         .render_build_storage
                         .config()
-                        .queue()
+                        .queue
                         .to_string()
                         .into(),
                     build_id.to_string().into(),

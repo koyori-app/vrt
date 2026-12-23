@@ -78,7 +78,7 @@ pub async fn queues_health(
     // render_build を「消費者 0 台」として出す。
     let render_expected = state.settings.storybook_render_enabled()
         || service::runners::has_any_active_runner(&state.db).await?;
-    let render_queue = state.render_build_storage.config().queue().to_string();
+    let render_queue = state.render_build_storage.config().queue.to_string();
     let expected: Vec<&str> = if render_expected {
         vec![render_queue.as_str()]
     } else {

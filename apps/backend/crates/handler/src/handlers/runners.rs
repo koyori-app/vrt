@@ -255,7 +255,7 @@ pub async fn revoke_tenant_runner(
 // ── runner プロトコル ───────────────────────────────────────────────────────
 
 fn render_queue(state: &AppState) -> String {
-    state.render_build_storage.config().queue().to_string()
+    state.render_build_storage.config().queue.to_string()
 }
 
 #[axum::debug_handler]
